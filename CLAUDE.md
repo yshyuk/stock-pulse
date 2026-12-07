@@ -7,6 +7,13 @@
 06:10  analyze-report.sh  리포트를 claude -p 로 해석 → 텔레그램·디스코드
 ```
 
+정상 리포트는 자기 채널(`TELEGRAM_*`·`DISCORD_WEBHOOK_URL`)로, **실패·부분 실패는 공용 경고
+채널**(`OPS_TELEGRAM_BOT_TOKEN`·`OPS_TELEGRAM_CHAT_ID`·`OPS_DISCORD_WEBHOOK_URL`)로 보낸다.
+`OPS_*` 값이 하나라도 있으면 실패·경고는 설정된 ops 목적지에만 가고 자기 채널로 폴백하지
+않는다. 하나도 없으면 예전처럼 자기 채널로 간다. 부분 실패(degraded·플랜 전송 실패)는
+결과는 자기 채널, 한 줄은 ops 에도 간다. ops 전송 실패는 배치 결과·종료 코드를 바꾸지 않는다.
+셸 시험: `bash deploy/tests/analyze-report-ops.sh`(Gradle 에는 안 걸려 있다).
+
 ## 스택
 
 Java 21 / Spring Boot 3.3.5 / Gradle(Kotlin DSL) / MySQL(prod)·H2(local) / JUnit5 + AssertJ + Mockito
@@ -353,6 +360,7 @@ for k,v in sorted(d.get("EnvironmentVariables",{}).items()):
 09-25 로그는 `실패 (exit=143)` 에서 끝나 있어, **실패 알림이 전달됐는지 로그만으로 알 수
 없었다.** 알림이 갔는지 모르는 상태는 알림이 없는 것과 다르지 않다. 이제 `notify()` 가
 `실패 알림 전송: 텔레그램 디스코드` 또는 `어느 채널로도 보내지 못했습니다`를 남긴다.
+`notify_ops()`(실패 알림 전용)는 ops 로 보냈을 때 `공용 경고 전송: …` 을 남긴다.
 
 ### 채널 누락은 조용히 넘어가지 않는다
 

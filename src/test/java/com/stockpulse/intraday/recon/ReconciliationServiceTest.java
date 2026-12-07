@@ -40,7 +40,7 @@ class ReconciliationServiceTest {
         brokerProps = new BrokerProperties();
         brokerProps.setMode(BrokerMode.PAPER);
         service = new ReconciliationService(broker, positionRepository, brokerProps,
-                new NotificationService(List.of()), clock);
+                new NotificationService(List.of(), new com.stockpulse.config.StockPulseProperties(), null, null), clock);
     }
 
     private PositionRecord openLocal(String symbol, int qty, String avg) {

@@ -55,7 +55,7 @@ class OrderServiceTest {
         IntradayProperties intradayProps = new IntradayProperties();
         RiskGuard riskGuard = new RiskGuard(intradayProps, new KillSwitch(intradayProps, clock));
         service = new OrderService(broker, orderRepository, positionRepository, riskGuard,
-                new SignalEvaluator(), brokerProps, new NotificationService(List.of()), clock);
+                new SignalEvaluator(), brokerProps, new NotificationService(List.of(), new com.stockpulse.config.StockPulseProperties(), null, null), clock);
     }
 
     private TradingPlan planWith(PlanCandidate candidate) {
