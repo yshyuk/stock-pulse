@@ -18,7 +18,9 @@ import http.server, sys
 LOG = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with open(LOG + ".body", "ab") as f:
+            f.write(body + b"\n")
         with open(LOG, "a") as f:
             f.write(self.path + "\n")
         self.send_response(200); self.end_headers()
@@ -54,4 +56,27 @@ check "종료 코드 1" "$rc" "1"
 check "ops 로 1건" "$(grep -c '^/botops-token/sendMessage$' "$TMP/requests.log")" "1"
 check "자기 채널로 0건" "$(grep -c 'own-token' "$TMP/requests.log")" "0"
 check "로그에 토큰 없음" "$(grep -c -e 'ops-token' -e 'own-token' "$TMP/out.log")" "0"
+
+# 로케일 없음(env -i) + 1000자 넘는 한글 메시지 → 잘린 본문이 유효한 UTF-8 이고 1000자 이하
+: > "$TMP/requests.log"; rm -f "$TMP/requests.log.body"
+LONGDIR="$(python3 -c 'print("/".join(["가"*100]*15))')"   # 존재하지 않는 경로 (1500자 한글)
+env -i PATH="$PATH" HOME="$TMP" \
+    STOCKPULSE_REPORT_DIR="$TMP/reports" CLAUDE_BIN="$TMP/claude" \
+    ANALYSIS_PROMPT_FILE="$TMP/$LONGDIR/missing.md" \
+    TELEGRAM_API_BASE="http://127.0.0.1:$PORT" \
+    OPS_TELEGRAM_BOT_TOKEN="ops-token" OPS_TELEGRAM_CHAT_ID="2" \
+    bash "$SCRIPT" 2026-12-02 > "$TMP/out2.log" 2>&1
+check "긴 한글: ops 로 전송" "$(grep -c '^/botops-token/sendMessage$' "$TMP/requests.log")" "1"
+result="$(python3 - "$TMP/requests.log.body" <<'PY'
+import sys, urllib.parse
+raw = open(sys.argv[1], "rb").read().strip()
+try:
+    q = urllib.parse.parse_qs(raw.decode("utf-8"), strict_parsing=True)
+    text = q["text"][0]   # 한글·기호만이라 HTML escape 로 길이가 늘지 않는다
+    print("ok" if len(text) == 1000 and "\ufffd" not in text else "bad:%d" % len(text))
+except Exception as e:
+    print("bad:" + type(e).__name__)
+PY
+)"
+check "긴 한글: 유효한 UTF-8·길이 제한" "$result" "ok"
 [ "$fail" = 0 ] || { cat "$TMP/out.log"; exit 1; }

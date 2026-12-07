@@ -230,7 +230,9 @@ notify_ops() {
         return
     fi
     local text="[stock-pulse] $1" sent=""
-    text="${text:0:1000}"
+    # 글자 단위로 자른다. launchd 에는 LANG/LC_* 가 없어 bash 가 C 로케일로 돌고, ${text:0:1000} 은
+    # 바이트로 잘라 한글 한가운데를 끊는다(잘못된 UTF-8 → 텔레그램 400 / 디스코드 거절).
+    text="$(python3 -c 'import sys; sys.stdout.write(sys.argv[1][:1000])' "$text")"
     if [ -n "$OPS_BOT_TOKEN" ] && [ -n "$OPS_CHAT_ID" ]; then
         send_telegram "$text" "$OPS_BOT_TOKEN" "$OPS_CHAT_ID" && sent="${sent}텔레그램(ops) "
     fi
