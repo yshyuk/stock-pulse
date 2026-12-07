@@ -41,6 +41,11 @@ REPORT_WAIT_SEC="${ANALYSIS_REPORT_WAIT_SEC:-1800}"
 BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 CHAT_ID="${TELEGRAM_CHAT_ID:-}"
 DISCORD_WEBHOOK_URL="${DISCORD_WEBHOOK_URL:-}"
+# 공용 경고(ops) 채널. 하나라도 값이 있으면 실패 알림은 여기에만 가고 위의 자기 채널로는
+# 가지 않는다. 모두 비어 있으면 실패 알림도 자기 채널로 간다(notify_ops 참고).
+OPS_BOT_TOKEN="${OPS_TELEGRAM_BOT_TOKEN:-}"
+OPS_CHAT_ID="${OPS_TELEGRAM_CHAT_ID:-}"
+OPS_DISCORD_WEBHOOK_URL="${OPS_DISCORD_WEBHOOK_URL:-}"
 # 테스트에서 로컬 서버로 돌려받기 위한 것. 운영에서는 건드리지 않는다.
 TELEGRAM_API_BASE="${TELEGRAM_API_BASE:-https://api.telegram.org}"
 
@@ -79,9 +84,11 @@ PYEOF
 
 # 텔레그램은 메시지당 4096자 제한이 있다. 줄 경계에서만 자른다 — 태그 한가운데를 자르면
 # 나머지 조각이 깨진 HTML 이 되어 400 이 난다.
+# 목적지는 선택 인자: send_telegram TEXT [TOKEN CHAT_ID]. 생략하면 자기 채널(전역값).
 send_telegram() {
     local text="$1"
-    if [ -z "$BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
+    local token="${2-$BOT_TOKEN}" chat="${3-$CHAT_ID}"
+    if [ -z "$token" ] || [ -z "$chat" ]; then
         log "[analyze] 텔레그램 미설정 — 전송 생략"
         return 1
     fi
@@ -92,8 +99,8 @@ send_telegram() {
         [ -z "$1" ] && return 0
         local resp
         resp="$(/usr/bin/curl -s --max-time 30 -X POST \
-            "${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/sendMessage" \
-            -d "chat_id=${CHAT_ID}" -d "parse_mode=HTML" \
+            "${TELEGRAM_API_BASE}/bot${token}/sendMessage" \
+            -d "chat_id=${chat}" -d "parse_mode=HTML" \
             --data-urlencode "text=$1")"
         case "$resp" in
             *'"ok":true'*) ;;
@@ -114,9 +121,11 @@ send_telegram() {
 }
 
 # 디스코드는 마크다운을 그대로 받으므로 변환이 필요 없다. 제한은 2000자.
+# 목적지는 선택 인자: send_discord TEXT [WEBHOOK_URL]. 생략하면 자기 채널(전역값).
 send_discord() {
     local text="$1"
-    if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+    local url="${2-$DISCORD_WEBHOOK_URL}"
+    if [ -z "$url" ]; then
         # 조용히 건너뛰지 않는다. 실제로 plist 에 DISCORD_WEBHOOK_URL 을 넣지 않은 채
         # "디스코드에 분석만 안 온다" 는 증상으로 한참을 헤맸다. 배치는 보내는데
         # 분석만 안 오면 코드를 의심하게 되는데, 원인은 환경변수 누락이었다.
@@ -130,7 +139,7 @@ send_discord() {
         code="$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
             -H "Content-Type: application/json" \
             -d "$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$1")" \
-            "$DISCORD_WEBHOOK_URL")"
+            "$url")"
         case "$code" in
             2*) ;;
             *) log "[analyze] 디스코드 전송 실패 (HTTP $code)"; failed=1 ;;
@@ -211,6 +220,30 @@ notify() {
     fi
 }
 
+# 공용 경고(ops)로 보낸다. 실패 알림 전용이다 — 정상 결과(notify_file)는 쓰지 않는다.
+#   - OPS_* 값이 하나라도 있으면 설정된 ops 목적지에만 보낸다. 자기 채널로 폴백하지 않는다.
+#   - 하나도 없으면 지금까지처럼 notify(자기 채널)로 보낸다.
+# 첫 줄에 [stock-pulse] 를 붙이고 1000자에서 자른다. 토큰·URL 은 로그에 남기지 않는다.
+notify_ops() {
+    if [ -z "$OPS_BOT_TOKEN" ] && [ -z "$OPS_CHAT_ID" ] && [ -z "$OPS_DISCORD_WEBHOOK_URL" ]; then
+        notify "$1"
+        return
+    fi
+    local text="[stock-pulse] $1" sent=""
+    text="${text:0:1000}"
+    if [ -n "$OPS_BOT_TOKEN" ] && [ -n "$OPS_CHAT_ID" ]; then
+        send_telegram "$text" "$OPS_BOT_TOKEN" "$OPS_CHAT_ID" && sent="${sent}텔레그램(ops) "
+    fi
+    if [ -n "$OPS_DISCORD_WEBHOOK_URL" ]; then
+        send_discord "$text" "$OPS_DISCORD_WEBHOOK_URL" && sent="${sent}디스코드(ops) "
+    fi
+    if [ -n "$sent" ]; then
+        log "[analyze] 공용 경고 전송: ${sent% }"
+    else
+        log "[analyze] 공용 경고를 어느 채널로도 보내지 못했습니다"
+    fi
+}
+
 # 어느 한 채널이라도 성공하면 0. 전부 실패하면 1 — 분석을 만들어놓고 아무에게도
 # 전달하지 못한 것을 성공으로 기록하면, 그날 분석이 사라진 사실을 아무도 모른다.
 notify_file() {
@@ -272,7 +305,7 @@ if $home_clean && [ -n "$HOME" ] && [ ! -d "$HOME" ]; then
 fi
 if [ -n "$env_problem" ]; then
     log "[analyze] 환경변수가 잘못되어 중단합니다 — plist 의 EnvironmentVariables 를 고치세요"
-    notify "⚠️ StockPulse 2차 분석 중단 ($RUN_DATE)
+    notify_ops "⚠️ StockPulse 2차 분석 중단 ($RUN_DATE)
 
 환경변수 값이 잘못되었습니다: ${env_problem% }
 
@@ -312,7 +345,7 @@ fi
 
 if [ ! -x "$CLAUDE_BIN" ]; then
     log "[analyze] claude CLI 를 찾을 수 없음: $CLAUDE_BIN"
-    notify "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
+    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
 claude CLI 를 찾을 수 없습니다: $CLAUDE_BIN
 CLAUDE_BIN 환경변수를 확인하세요.
 
@@ -356,6 +389,8 @@ fi
 
 if [ ! -f "$PROMPT_FILE" ]; then
     log "[analyze] 프롬프트 파일 없음: $PROMPT_FILE"
+    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
+프롬프트 파일을 찾을 수 없습니다: $PROMPT_FILE"
     exit 1
 fi
 
@@ -363,7 +398,7 @@ fi
 # "An unknown error occurred" 만 남기고 죽어 원인 파악이 어렵다 — 먼저 확인한다.
 if ! ls . >/dev/null 2>&1; then
     log "[analyze] 현재 디렉터리를 읽을 수 없음: $(pwd) — plist 의 WorkingDirectory 를 확인하세요"
-    notify "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
+    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
 작업 디렉터리를 읽을 수 없습니다: $(pwd)"
     exit 1
 fi
@@ -535,7 +570,7 @@ ${TIMEOUT_SEC}s 안에 끝나지 않아 중단했습니다. 정상은 20~40초�
     fi
 
     log "[analyze] 실패 (exit=$STATUS, ${ATTEMPTS}회 시도): $DETAIL"
-    notify "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
+    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
 exit=$STATUS
 $DETAIL$HINT"
     exit 1
@@ -557,6 +592,8 @@ log "[analyze] 저장: $ANALYSIS_FILE"
 
 if ! notify_file "$ANALYSIS_FILE" "🔍 StockPulse 2차 분석 — $RUN_DATE"; then
     log "[analyze] 전 채널 전송 실패 — 분석은 $ANALYSIS_FILE 에 남아 있습니다"
+    notify_ops "⚠️ StockPulse 2차 분석 전송 실패 ($RUN_DATE)
+분석 파일은 로컬에 남아 있습니다: $ANALYSIS_FILE"
     exit 1
 fi
 

@@ -1,0 +1,142 @@
+package com.stockpulse.notification;
+
+import com.stockpulse.config.StockPulseProperties;
+import com.stockpulse.notification.NotificationMessage.Severity;
+import com.stockpulse.notification.channel.DiscordNotifier;
+import com.stockpulse.notification.channel.TelegramNotifier;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+
+class NotificationServiceTest {
+
+    /** Records what the own-channel path receives. */
+    static class RecordingNotifier implements Notifier {
+        final List<NotificationMessage> sent = new ArrayList<>();
+        @Override public String channel() { return "own"; }
+        @Override public boolean isEnabled() { return true; }
+        @Override public void send(NotificationMessage message) { sent.add(message); }
+    }
+
+    private StockPulseProperties props;
+    private RecordingNotifier own;
+    private TelegramNotifier telegram;
+    private DiscordNotifier discord;
+    private NotificationService service;
+
+    @BeforeEach
+    void setUp() {
+        props = new StockPulseProperties();
+        own = new RecordingNotifier();
+        telegram = mock(TelegramNotifier.class);
+        discord = mock(DiscordNotifier.class);
+        service = new NotificationService(List.of(own), props, telegram, discord);
+    }
+
+    private void configureOpsTelegram() {
+        props.getNotification().getOps().getTelegram().setBotToken("test-token");
+        props.getNotification().getOps().getTelegram().setChatId("999");
+    }
+
+    private void configureOpsDiscord() {
+        props.getNotification().getOps().getDiscord().setWebhookUrl("https://discord.com/api/webhooks/0/test");
+    }
+
+    private static NotificationMessage msg(Severity s) {
+        return NotificationMessage.builder().severity(s).title("t").body("b").build();
+    }
+
+    @Test
+    void failureGoesToOpsOnlyWhenConfigured() {
+        configureOpsTelegram();
+        configureOpsDiscord();
+
+        service.broadcast(msg(Severity.FAILURE));
+        service.broadcast(msg(Severity.WARNING));
+
+        assertThat(own.sent).isEmpty();
+        verify(telegram, org.mockito.Mockito.times(2)).send(any(NotificationMessage.class),
+                any(StockPulseProperties.Telegram.class));
+        verify(discord, org.mockito.Mockito.times(2)).send(any(NotificationMessage.class),
+                any(StockPulseProperties.Discord.class));
+    }
+
+    @Test
+    void successNeverGoesToOps() {
+        configureOpsTelegram();
+        configureOpsDiscord();
+
+        service.broadcast(msg(Severity.SUCCESS));
+
+        assertThat(own.sent).hasSize(1);
+        verify(telegram, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Telegram.class));
+        verify(discord, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Discord.class));
+    }
+
+    @Test
+    void failureFallsBackWhenOpsEmpty() {
+        service.broadcast(msg(Severity.FAILURE));
+
+        assertThat(own.sent).hasSize(1);
+        verify(telegram, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Telegram.class));
+    }
+
+    @Test
+    void opsPartialConfigSendsOnlyConfigured() {
+        configureOpsDiscord();
+
+        service.broadcast(msg(Severity.FAILURE));
+
+        assertThat(own.sent).isEmpty();
+        verify(discord).send(any(NotificationMessage.class), any(StockPulseProperties.Discord.class));
+        verify(telegram, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Telegram.class));
+    }
+
+    @Test
+    void opsSendExceptionIsSwallowed() {
+        configureOpsTelegram();
+        configureOpsDiscord();
+        doThrow(new RuntimeException("401 for /bottest-token/sendMessage")).when(telegram)
+                .send(any(NotificationMessage.class), any(StockPulseProperties.Telegram.class));
+
+        assertThatCode(() -> service.broadcast(msg(Severity.FAILURE))).doesNotThrowAnyException();
+        assertThatCode(() -> service.notifyOps("x")).doesNotThrowAnyException();
+        // the other ops target is still tried
+        verify(discord, org.mockito.Mockito.times(2)).send(any(NotificationMessage.class),
+                any(StockPulseProperties.Discord.class));
+    }
+
+    @Test
+    void notifyOpsIsNoOpWhenNotConfigured() {
+        service.notifyOps("something");
+
+        assertThat(own.sent).isEmpty();
+        verify(telegram, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Telegram.class));
+        verify(discord, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Discord.class));
+    }
+
+    @Test
+    void notifyOpsPrefixesAndTruncates() {
+        configureOpsDiscord();
+
+        service.notifyOps("가".repeat(5000));
+
+        ArgumentCaptor<NotificationMessage> sent = ArgumentCaptor.forClass(NotificationMessage.class);
+        verify(discord).send(sent.capture(), any(StockPulseProperties.Discord.class));
+        String text = sent.getValue().getBody();
+        assertThat(text).startsWith("[stock-pulse] ");
+        assertThat(text.length()).isEqualTo(1000);
+        assertThat(own.sent).isEmpty();
+    }
+}

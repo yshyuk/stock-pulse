@@ -246,6 +246,11 @@ public class BatchPipeline {
             // 6) notify success — surfacing a failed hand-off, which is otherwise invisible
             notificationService.broadcast(successMessage(report, screened, start, dispatch, reportDispatch));
 
+            // 6b) partial failure: the report went to the own channel; also leave one line in the
+            //     shared ops channel (a no-op when ops is not configured — the report already
+            //     carries the warning).
+            notifyPartialFailure(degraded, collected, dispatch);
+
             log.info("==== StockPulse batch pipeline SUCCESS in {} ====", elapsed(start));
         } catch (Exception e) {
             log.error("==== StockPulse batch pipeline FAILED: {} ====", e.getMessage(), e);
@@ -425,6 +430,20 @@ public class BatchPipeline {
             line += " — " + result.reason();
         }
         return line;
+    }
+
+    private void notifyPartialFailure(boolean degraded, CollectionResult collected, DispatchResult dispatch) {
+        try {
+            if (degraded) {
+                notificationService.notifyOps("리포트 일부 실패: 필수 데이터 소스 실패(degraded) — "
+                        + String.join(", ", collected.failedRequiredSources()));
+            } else if (dispatch != null && dispatch.isFailed()) {
+                notificationService.notifyOps("리포트 일부 실패: 플랜 전송 실패 (" + dispatch.attempts()
+                        + "회 시도) — " + dispatch.reason());
+            }
+        } catch (Exception e) {
+            log.error("[pipeline] failed to send ops line: {}", e.getClass().getSimpleName());
+        }
     }
 
     private void safeNotifyFailure(Exception e, Instant start) {

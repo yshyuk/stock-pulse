@@ -116,6 +116,13 @@
         <!-- 배치 plist 와 같은 값. 비우면 디스코드로는 보내지 않는다. -->
         <key>DISCORD_WEBHOOK_URL</key>
         <string>REPLACE_ME</string>
+        <!-- 공용 경고(ops) 채널. 하나라도 값이 있으면 실패 알림은 여기로만 가고, 모두 비우면 위의 자기 채널로 간다. -->
+        <key>OPS_TELEGRAM_BOT_TOKEN</key>
+        <string>REPLACE_ME</string>
+        <key>OPS_TELEGRAM_CHAT_ID</key>
+        <string>REPLACE_ME</string>
+        <key>OPS_DISCORD_WEBHOOK_URL</key>
+        <string>REPLACE_ME</string>
 
         <!-- claude 가 응답하지 않을 때 끊는 시간(초).
              **여기에 값을 넣지 않는 것을 권한다.** 스크립트 기본값(120)이 관측치에 맞춰

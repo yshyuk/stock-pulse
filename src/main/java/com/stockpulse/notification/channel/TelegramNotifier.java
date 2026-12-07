@@ -50,17 +50,25 @@ public class TelegramNotifier implements Notifier {
 
     @Override
     public boolean isEnabled() {
-        StockPulseProperties.Telegram t = properties.getNotification().getTelegram();
-        return StringUtils.hasText(t.getBotToken()) && StringUtils.hasText(t.getChatId());
+        return isConfigured(properties.getNotification().getTelegram());
+    }
+
+    /** Whether the given destination has both a bot token and a chat id. */
+    public static boolean isConfigured(StockPulseProperties.Telegram t) {
+        return t != null && StringUtils.hasText(t.getBotToken()) && StringUtils.hasText(t.getChatId());
     }
 
     @Override
     public void send(NotificationMessage message) {
-        if (!isEnabled()) {
+        send(message, properties.getNotification().getTelegram());
+    }
+
+    /** Send to an explicit destination (e.g. the shared ops chat) instead of the own channel. */
+    public void send(NotificationMessage message, StockPulseProperties.Telegram t) {
+        if (!isConfigured(t)) {
             log.warn("[notify:telegram] not configured (bot token / chat id missing) — skipping");
             return;
         }
-        StockPulseProperties.Telegram t = properties.getNotification().getTelegram();
         String base = t.getApiBaseUrl() + "/bot" + t.getBotToken();
         String chatId = t.getChatId();
         String header = message.getTitle() == null ? "" : message.getTitle();

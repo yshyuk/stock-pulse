@@ -47,16 +47,26 @@ public class DiscordNotifier implements Notifier {
 
     @Override
     public boolean isEnabled() {
-        return StringUtils.hasText(properties.getNotification().getDiscord().getWebhookUrl());
+        return isConfigured(properties.getNotification().getDiscord());
+    }
+
+    /** Whether the given destination has a webhook url. */
+    public static boolean isConfigured(StockPulseProperties.Discord d) {
+        return d != null && StringUtils.hasText(d.getWebhookUrl());
     }
 
     @Override
     public void send(NotificationMessage message) {
-        if (!isEnabled()) {
+        send(message, properties.getNotification().getDiscord());
+    }
+
+    /** Send to an explicit destination (e.g. the shared ops channel) instead of the own channel. */
+    public void send(NotificationMessage message, StockPulseProperties.Discord target) {
+        if (!isConfigured(target)) {
             log.warn("[notify:discord] not configured (webhook url missing) — skipping");
             return;
         }
-        String url = properties.getNotification().getDiscord().getWebhookUrl();
+        String url = target.getWebhookUrl();
         String header = message.getTitle() == null ? "" : message.getTitle();
 
         Path attachment = resolveAttachment(message);

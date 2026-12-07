@@ -70,7 +70,7 @@ class IntradayEngineIntegrationTest {
         KillSwitch killSwitch = new KillSwitch(intradayProps, clock);
         RiskGuard riskGuard = new RiskGuard(intradayProps, killSwitch);
         SignalEvaluator signalEvaluator = new SignalEvaluator();
-        NotificationService notifier = new NotificationService(List.of());
+        NotificationService notifier = new NotificationService(List.of(), new com.stockpulse.config.StockPulseProperties(), null, null);
 
         OrderService orderService = new OrderService(broker, orderRepository, positionRepository,
                 riskGuard, signalEvaluator, brokerProps, notifier, clock);

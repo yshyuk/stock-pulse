@@ -292,6 +292,29 @@ class BatchPipelineTest {
     }
 
     @Test
+    void degradedReportSendsOpsLine() throws Exception {
+        stubTradingDay();
+        when(collectorService.collectAll(any()))
+                .thenReturn(new CollectionResult(List.of(), List.of("krx-all"), SESSION));
+
+        pipeline.run(WEDNESDAY);
+
+        verify(notificationService).broadcast(any(NotificationMessage.class));
+        ArgumentCaptor<String> line = ArgumentCaptor.forClass(String.class);
+        verify(notificationService).notifyOps(line.capture());
+        assertThat(line.getValue()).startsWith("리포트 일부 실패").contains("krx-all");
+    }
+
+    @Test
+    void healthyRunSendsNoOpsLine() throws Exception {
+        tradingDayWithSession(SESSION);
+
+        pipeline.run(WEDNESDAY);
+
+        verify(notificationService, org.mockito.Mockito.never()).notifyOps(any());
+    }
+
+    @Test
     void missingSessionDateSkipsReportDispatch() throws Exception {
         // e.g. KRX off and only the realtime Naver feed ran — the session is unknown, never guessed
         properties.getReportDispatch().setEnabled(true);
