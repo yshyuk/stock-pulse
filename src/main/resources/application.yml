@@ -169,6 +169,14 @@ stockpulse:
       chat-id: ${TELEGRAM_CHAT_ID:}
     discord:
       webhook-url: ${DISCORD_WEBHOOK_URL:}
+    # Shared ops channel (failures / partial failures). If ANY value below is set, FAILURE and
+    # WARNING go only to the configured ops targets; all empty = they go to the channels above.
+    ops:
+      telegram:
+        bot-token: ${OPS_TELEGRAM_BOT_TOKEN:}
+        chat-id: ${OPS_TELEGRAM_CHAT_ID:}
+      discord:
+        webhook-url: ${OPS_DISCORD_WEBHOOK_URL:}
   analysis:
     # When true, AnthropicReportAnalyzer calls the Claude API for second-stage analysis.
     enabled: ${STOCKPULSE_ANALYSIS_ENABLED:false}

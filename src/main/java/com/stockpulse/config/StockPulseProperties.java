@@ -387,6 +387,21 @@ public class StockPulseProperties {
         private Telegram telegram = new Telegram();
         @NestedConfigurationProperty
         private Discord discord = new Discord();
+        /**
+         * Shared "ops" destinations for failures and partial failures. Any value set here routes
+         * FAILURE/WARNING there only (never to the own channels above); all empty = own channels.
+         */
+        @NestedConfigurationProperty
+        private Ops ops = new Ops();
+    }
+
+    @Getter
+    @Setter
+    public static class Ops {
+        @NestedConfigurationProperty
+        private Telegram telegram = new Telegram();
+        @NestedConfigurationProperty
+        private Discord discord = new Discord();
     }
 
     @Getter
