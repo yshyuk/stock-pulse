@@ -77,7 +77,9 @@ public class NotificationService {
             try {
                 notifier.send(message);
             } catch (Exception e) {
-                log.error("[notify] channel '{}' failed to deliver: {}", notifier.channel(), e.getMessage(), e);
+                // Class name only: the message/stack can embed the bot token URL (/bot<token>/).
+                log.error("[notify] channel '{}' failed to deliver ({})", notifier.channel(),
+                        e.getClass().getSimpleName());
             }
         }
         if (!anyEnabled) {

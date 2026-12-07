@@ -139,4 +139,23 @@ class NotificationServiceTest {
         assertThat(text.length()).isEqualTo(1000);
         assertThat(own.sent).isEmpty();
     }
+
+    @Test
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void ownChannelFailureLogsOnlyExceptionClass(org.springframework.boot.test.system.CapturedOutput output) {
+        Notifier failing = new Notifier() {
+            @Override public String channel() { return "telegram"; }
+            @Override public boolean isEnabled() { return true; }
+            @Override public void send(NotificationMessage message) {
+                throw new IllegalStateException("I/O error on POST https://api.telegram.org/botSECRET123:abc/sendMessage");
+            }
+        };
+        service = new NotificationService(List.of(failing), props, telegram, discord);
+
+        assertThatCode(() -> service.broadcast(msg(Severity.SUCCESS))).doesNotThrowAnyException();
+
+        assertThat(output.getAll()).contains("IllegalStateException");
+        assertThat(output.getAll()).doesNotContain("SECRET123");
+    }
 }
+
