@@ -75,7 +75,7 @@ public class TelegramNotifier implements Notifier {
 
         Path attachment = resolveAttachment(message);
         if (attachment != null) {
-            sendDocument(base, chatId, attachment, truncate(header, MAX_CAPTION_CHARS));
+            sendDocument(base, chatId, attachment, truncate(header, MAX_CAPTION_CHARS), message.isSilent());
             log.info("[notify:telegram] sent report document '{}'", attachment.getFileName());
             return;
         }
@@ -83,15 +83,18 @@ public class TelegramNotifier implements Notifier {
         String full = header.isEmpty() ? nz(message.getBody()) : header + "\n\n" + nz(message.getBody());
         List<String> chunks = MessageSplitter.split(full, MAX_MESSAGE_CHARS);
         for (String chunk : chunks) {
-            sendMessage(base, chatId, chunk);
+            sendMessage(base, chatId, chunk, message.isSilent());
         }
         log.info("[notify:telegram] sent {} message chunk(s)", chunks.size());
     }
 
-    private void sendMessage(String base, String chatId, String text) {
+    private void sendMessage(String base, String chatId, String text, boolean silent) {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("chat_id", chatId);
         form.add("text", text);
+        if (silent) {
+            form.add("disable_notification", "true");
+        }
         webClient.post()
                 .uri(base + "/sendMessage")
                 .contentType(MediaType.APPLICATION_FORM_URLENCODED)
@@ -101,9 +104,12 @@ public class TelegramNotifier implements Notifier {
                 .block();
     }
 
-    private void sendDocument(String base, String chatId, Path file, String caption) {
+    private void sendDocument(String base, String chatId, Path file, String caption, boolean silent) {
         MultipartBodyBuilder builder = new MultipartBodyBuilder();
         builder.part("chat_id", chatId);
+        if (silent) {
+            builder.part("disable_notification", "true");
+        }
         if (StringUtils.hasText(caption)) {
             builder.part("caption", caption);
         }

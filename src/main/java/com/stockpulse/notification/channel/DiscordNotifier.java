@@ -1,6 +1,9 @@
 package com.stockpulse.notification.channel;
 
 import com.stockpulse.config.StockPulseProperties;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockpulse.notification.AlertForm;
 import com.stockpulse.notification.MessageSplitter;
 import com.stockpulse.notification.NotificationMessage;
 import com.stockpulse.notification.Notifier;
@@ -15,6 +18,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +35,8 @@ public class DiscordNotifier implements Notifier {
 
     /** Discord caps a webhook message content at 2000 chars; split beyond this. */
     private static final int MAX_MESSAGE_CHARS = 2000;
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final StockPulseProperties properties;
     private final WebClient webClient;
@@ -57,7 +63,13 @@ public class DiscordNotifier implements Notifier {
 
     @Override
     public void send(NotificationMessage message) {
-        send(message, properties.getNotification().getDiscord());
+        StockPulseProperties.Discord own = properties.getNotification().getDiscord();
+        if (!isConfigured(own)) {
+            log.warn("[notify:discord] not configured (webhook url missing) — skipping");
+            return;
+        }
+        // Own channel: an alert falling back here goes out as plain content, never as an embed.
+        sendPlain(message, own.getWebhookUrl());
     }
 
     /** Send to an explicit destination (e.g. the shared ops channel) instead of the own channel. */
@@ -67,11 +79,21 @@ public class DiscordNotifier implements Notifier {
             return;
         }
         String url = target.getWebhookUrl();
+        AlertForm.AlertLevel level = AlertForm.AlertLevel.fromFirstLine(message.getBody());
+        if (level != null && (message.getTitle() == null || message.getTitle().isEmpty())) {
+            sendEmbed(url, message.getBody(), level, message.isSilent());
+            log.info("[notify:discord] sent alert embed");
+            return;
+        }
+        sendPlain(message, url);
+    }
+
+    private void sendPlain(NotificationMessage message, String url) {
         String header = message.getTitle() == null ? "" : message.getTitle();
 
         Path attachment = resolveAttachment(message);
         if (attachment != null) {
-            sendWithFile(url, truncate(header, MAX_MESSAGE_CHARS), attachment);
+            sendWithFile(url, truncate(header, MAX_MESSAGE_CHARS), attachment, message.isSilent());
             log.info("[notify:discord] sent report file '{}'", attachment.getFileName());
             return;
         }
@@ -79,24 +101,56 @@ public class DiscordNotifier implements Notifier {
         String full = header.isEmpty() ? nz(message.getBody()) : header + "\n\n" + nz(message.getBody());
         List<String> chunks = MessageSplitter.split(full, MAX_MESSAGE_CHARS);
         for (String chunk : chunks) {
-            sendContent(url, chunk);
+            sendContent(url, chunk, message.isSilent());
         }
         log.info("[notify:discord] sent {} message chunk(s)", chunks.size());
     }
 
-    private void sendContent(String url, String content) {
+    private void sendEmbed(String url, String text, AlertForm.AlertLevel level, boolean silent) {
+        String[] parts = AlertForm.splitForEmbed(text);
+        Map<String, Object> embed = new LinkedHashMap<>();
+        embed.put("title", parts[0]);
+        if (!parts[1].isEmpty()) {
+            embed.put("description", parts[1]);
+        }
+        embed.put("color", level.color());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("embeds", List.of(embed));
+        if (silent) {
+            payload.put("flags", AlertForm.SUPPRESS_NOTIFICATIONS);
+        }
+        post(url, payload);
+    }
+
+    private void sendContent(String url, String content, boolean silent) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("content", content);
+        if (silent) {
+            payload.put("flags", AlertForm.SUPPRESS_NOTIFICATIONS);
+        }
+        post(url, payload);
+    }
+
+    private void post(String url, Map<String, Object> payload) {
         webClient.post()
                 .uri(url)
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("content", content))
+                .bodyValue(payload)
                 .retrieve()
                 .toBodilessEntity()
                 .block();
     }
 
-    private void sendWithFile(String url, String content, Path file) {
+    private void sendWithFile(String url, String content, Path file, boolean silent) {
         MultipartBodyBuilder builder = new MultipartBodyBuilder();
-        if (StringUtils.hasText(content)) {
+        if (silent) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (StringUtils.hasText(content)) {
+                payload.put("content", content);
+            }
+            payload.put("flags", AlertForm.SUPPRESS_NOTIFICATIONS);
+            builder.part("payload_json", toJson(payload), MediaType.APPLICATION_JSON);
+        } else if (StringUtils.hasText(content)) {
             builder.part("content", content);
         }
         builder.part("files[0]", new FileSystemResource(file));
@@ -107,6 +161,14 @@ public class DiscordNotifier implements Notifier {
                 .retrieve()
                 .toBodilessEntity()
                 .block();
+    }
+
+    private static String toJson(Map<String, Object> payload) {
+        try {
+            return JSON.writeValueAsString(payload);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("could not serialize discord payload", e);
+        }
     }
 
     private Path resolveAttachment(NotificationMessage message) {

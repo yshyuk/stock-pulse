@@ -12,6 +12,7 @@ import com.stockpulse.domain.Report;
 import com.stockpulse.domain.StockMetric;
 import com.stockpulse.market.DailyMarketSnapshot;
 import com.stockpulse.market.MarketStage;
+import com.stockpulse.notification.AlertForm;
 import com.stockpulse.notification.NotificationMessage;
 import com.stockpulse.notification.NotificationService;
 import com.stockpulse.processor.DisclosureProcessor;
@@ -275,6 +276,8 @@ public class BatchPipeline {
             }
             notificationService.broadcast(NotificationMessage.builder()
                     .severity(NotificationMessage.Severity.WARNING)
+                    .opsLevel(AlertForm.AlertLevel.DANGER)
+                    .keyword("인증키 만료 예정")
                     .title("🔑 StockPulse 인증키 만료 예정")
                     .body(String.join("\n\n", warnings)
                             + "\n\n재발급: https://openapi.krx.co.kr (마이페이지 > API 인증키 신청)\n"
@@ -378,7 +381,7 @@ public class BatchPipeline {
                                                DispatchResult dispatch, ReportDispatchResult reportDispatch) {
         Path reportFile = Path.of(properties.getReportDir())
                 .resolve(report.getReportDate().format(DATE) + report.getFormat().fileExtension());
-        String title = "✅ StockPulse 리포트 생성 완료 (" + report.getReportDate().format(DATE) + ")";
+        String title = "📊 리포트 · " + AlertForm.SOURCE + " · " + report.getReportDate().format(DATE) + " 아침 리포트";
         String body = "종목 " + stockCountNotice(screened) + ", 소요 " + elapsed(start)
                 + dispatchNotice(dispatch) + reportDispatchNotice(reportDispatch)
                 + "\n\n" + report.getContent();
@@ -386,6 +389,7 @@ public class BatchPipeline {
                 .severity(NotificationMessage.Severity.SUCCESS)
                 .title(title)
                 .body(body)
+                .silent(true)
                 .attachmentPath(reportFile.toAbsolutePath().toString())
                 .build();
     }
@@ -452,6 +456,8 @@ public class BatchPipeline {
             String body = "소요 " + elapsed(start) + "\n원인: " + e.getClass().getSimpleName() + ": " + e.getMessage();
             notificationService.broadcast(NotificationMessage.builder()
                     .severity(NotificationMessage.Severity.FAILURE)
+                    .opsLevel(AlertForm.AlertLevel.DANGER)
+                    .keyword("배치 실패")
                     .title(title)
                     .body(body)
                     .build());

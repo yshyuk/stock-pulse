@@ -1,12 +1,16 @@
 package com.stockpulse.notification;
 
 import com.stockpulse.config.StockPulseProperties;
+import com.stockpulse.notification.AlertForm.AlertLevel;
 import com.stockpulse.notification.channel.DiscordNotifier;
 import com.stockpulse.notification.channel.TelegramNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Fans a message out to every enabled {@link Notifier}.
@@ -25,9 +29,6 @@ import java.util.List;
 @Service
 public class NotificationService {
 
-    private static final String OPS_PREFIX = "[stock-pulse] ";
-    private static final int OPS_MAX_CHARS = 1000;
-
     private final List<Notifier> notifiers;
     private final StockPulseProperties properties;
     private final TelegramNotifier telegram;
@@ -44,11 +45,22 @@ public class NotificationService {
     public void broadcast(NotificationMessage message) {
         boolean problem = message.getSeverity() == NotificationMessage.Severity.FAILURE
                 || message.getSeverity() == NotificationMessage.Severity.WARNING;
-        if (problem && opsConfigured()) {
-            sendOps(opsMessage(message));
+        if (!problem) {
+            broadcastOwn(message);
             return;
         }
-        broadcastOwn(message);
+        if (opsConfigured()) {
+            NotificationMessage alert = alertMessage(message);
+            if (alert == null) {
+                log.error("[notify:ops] could not format alert — message not delivered");
+                return;
+            }
+            sendOps(alert);
+            return;
+        }
+        // Own-channel fallback carries the same alert text (as plain content), same silence rule.
+        NotificationMessage alert = alertMessage(message);
+        broadcastOwn(alert != null ? alert : message);
     }
 
     /**
@@ -59,12 +71,24 @@ public class NotificationService {
         if (!opsConfigured()) {
             return;
         }
-        String text = truncate(OPS_PREFIX + (line == null ? "" : line));
-        sendOps(NotificationMessage.builder()
+        // "키워드: 내용" -> keyword + 무슨 일; a line without a short "키워드: " head gets a generic keyword.
+        String text = line == null ? "" : line;
+        int colon = text.indexOf(": ");
+        String keyword = colon > 0 && colon <= 40 ? text.substring(0, colon) : "일부 실패";
+        if (colon > 0 && colon <= 40) {
+            text = text.substring(colon + 2);
+        }
+        NotificationMessage alert = alertMessage(NotificationMessage.builder()
                 .severity(NotificationMessage.Severity.WARNING)
+                .keyword(keyword)
                 .title("")
                 .body(text)
                 .build());
+        if (alert == null) {
+            log.error("[notify:ops] could not format alert — message not delivered");
+            return;
+        }
+        sendOps(alert);
     }
 
     private void broadcastOwn(NotificationMessage message) {
@@ -108,20 +132,35 @@ public class NotificationService {
         return s != null && !s.isBlank();
     }
 
-    /** Prefix the project, fold title+body into one text, cap at {@value #OPS_MAX_CHARS} chars. */
-    private NotificationMessage opsMessage(NotificationMessage m) {
-        String title = m.getTitle() == null ? "" : m.getTitle();
-        String body = m.getBody() == null ? "" : m.getBody();
-        String text = title.isEmpty() ? body : (body.isEmpty() ? title : title + "\n" + body);
-        return NotificationMessage.builder()
-                .severity(m.getSeverity())
-                .title("")
-                .body(truncate(OPS_PREFIX + text))
-                .build();
-    }
-
-    private static String truncate(String s) {
-        return s.length() <= OPS_MAX_CHARS ? s : s.substring(0, OPS_MAX_CHARS);
+    /**
+     * Turns a problem message into the shared alert text (title+body folded into "무슨 일").
+     * Never throws: returns null if formatting fails, so a bad input cannot escape the sender.
+     */
+    private NotificationMessage alertMessage(NotificationMessage m) {
+        try {
+            String title = m.getTitle() == null ? "" : m.getTitle();
+            String body = m.getBody() == null ? "" : m.getBody();
+            String keyword = hasText(m.getKeyword()) ? m.getKeyword()
+                    : title.replaceFirst("^[^\\p{L}\\p{N}]+", "").strip();
+            if (keyword.isEmpty()) {
+                keyword = "알림";
+            }
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("무슨 일", body);
+            AlertLevel level = m.getOpsLevel();
+            String text = AlertForm.format(level, AlertForm.SOURCE, keyword, null, fields, Instant.now());
+            return NotificationMessage.builder()
+                    .severity(m.getSeverity())
+                    .opsLevel(level)
+                    .keyword(keyword)
+                    .silent(level.silent())
+                    .title("")
+                    .body(text)
+                    .build();
+        } catch (Exception e) {
+            log.error("[notify:ops] alert format failed ({})", e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /** Never throws; logs only the channel name (exception text can embed the bot token URL). */
