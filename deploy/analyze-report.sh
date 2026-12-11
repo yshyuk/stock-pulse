@@ -590,7 +590,7 @@ plist 의 ANTHROPIC_AUTH_TOKEN 을 갱신하세요."
         HINT="$HINT
 ${TIMEOUT_SEC}s 안에 끝나지 않아 중단했습니다. 정상은 20~40초입니다.
 이 멈춤은 간헐적이며 상류 응답 대기로 확인됐습니다(로컬 변수 12개 배제).
-**ANALYSIS_TIMEOUT_SEC 을 늘리지 마세요** — 600초를 기다려도 회복된 적이 없습니다.
+ANALYSIS_TIMEOUT_SEC 을 늘리지 마세요 — 600초를 기다려도 회복된 적이 없습니다.
 셸에서 수동 실행하면 대개 통과합니다:
   bash ~/apps/stock-pulse/analyze-report.sh $RUN_DATE"
     fi
