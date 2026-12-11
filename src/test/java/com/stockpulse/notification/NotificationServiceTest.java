@@ -135,7 +135,7 @@ class NotificationServiceTest {
         ArgumentCaptor<NotificationMessage> sent = ArgumentCaptor.forClass(NotificationMessage.class);
         verify(discord).send(sent.capture(), any(StockPulseProperties.Discord.class));
         String text = sent.getValue().getBody();
-        assertThat(text).startsWith("[stock-pulse] ");
+        assertThat(text).startsWith("⚠️ 주의 · stock-pulse · ");
         assertThat(text.length()).isEqualTo(1000);
         assertThat(own.sent).isEmpty();
     }
@@ -157,5 +157,83 @@ class NotificationServiceTest {
         assertThat(output.getAll()).contains("IllegalStateException");
         assertThat(output.getAll()).doesNotContain("SECRET123");
     }
-}
 
+    private NotificationMessage captureDiscord() {
+        ArgumentCaptor<NotificationMessage> sent = ArgumentCaptor.forClass(NotificationMessage.class);
+        verify(discord).send(sent.capture(), any(StockPulseProperties.Discord.class));
+        return sent.getValue();
+    }
+
+    @Test
+    void opsFailureIsDangerEmbedNotSilent() {
+        configureOpsTelegram();
+        configureOpsDiscord();
+
+        service.broadcast(NotificationMessage.builder().severity(Severity.FAILURE)
+                .title("❌ StockPulse 배치 실패").keyword("배치 실패").body("원인: boom").build());
+
+        NotificationMessage m = captureDiscord();
+        assertThat(m.getOpsLevel()).isEqualTo(AlertForm.AlertLevel.DANGER);
+        assertThat(m.isSilent()).isFalse();
+        assertThat(m.getBody()).startsWith("🚨 위험 · stock-pulse · 배치 실패\n")
+                .contains("무슨 일: 원인: boom").contains("KST");
+        assertThat(m.getTitle()).isEmpty();
+        ArgumentCaptor<NotificationMessage> tg = ArgumentCaptor.forClass(NotificationMessage.class);
+        verify(telegram).send(tg.capture(), any(StockPulseProperties.Telegram.class));
+        assertThat(tg.getValue().isSilent()).isFalse();
+    }
+
+    @Test
+    void notifyOpsIsCautionSilent() {
+        configureOpsDiscord();
+
+        service.notifyOps("리포트 일부 실패: 플랜 전송 실패");
+
+        NotificationMessage m = captureDiscord();
+        assertThat(m.getOpsLevel()).isEqualTo(AlertForm.AlertLevel.CAUTION);
+        assertThat(m.isSilent()).isTrue();
+        assertThat(m.getBody()).startsWith("⚠️ 주의 · stock-pulse · ");
+    }
+
+    @Test
+    void keyExpiryIsDanger() {
+        configureOpsDiscord();
+
+        service.broadcast(NotificationMessage.builder().severity(Severity.WARNING)
+                .opsLevel(AlertForm.AlertLevel.DANGER).keyword("인증키 만료 예정").title("🔑 x").body("b").build());
+
+        NotificationMessage m = captureDiscord();
+        assertThat(m.getOpsLevel()).isEqualTo(AlertForm.AlertLevel.DANGER);
+        assertThat(m.isSilent()).isFalse();
+        assertThat(m.getBody()).startsWith("🚨 위험 · stock-pulse · 인증키 만료 예정");
+    }
+
+    @Test
+    void defaultOpsLevelFollowsSeverity() {
+        assertThat(msg(Severity.FAILURE).getOpsLevel()).isEqualTo(AlertForm.AlertLevel.DANGER);
+        assertThat(msg(Severity.WARNING).getOpsLevel()).isEqualTo(AlertForm.AlertLevel.CAUTION);
+        assertThat(msg(Severity.SUCCESS).getOpsLevel()).isNull();
+        assertThat(msg(Severity.SUCCESS).isSilent()).isFalse();
+    }
+
+    @Test
+    void partialOpsKeepsSilent() {
+        configureOpsTelegram();
+
+        service.notifyOps("x");
+
+        ArgumentCaptor<NotificationMessage> tg = ArgumentCaptor.forClass(NotificationMessage.class);
+        verify(telegram).send(tg.capture(), any(StockPulseProperties.Telegram.class));
+        assertThat(tg.getValue().isSilent()).isTrue();
+        verify(discord, never()).send(any(NotificationMessage.class), any(StockPulseProperties.Discord.class));
+    }
+
+    @Test
+    void fallbackToOwnChannelSendsSameAlertText() {
+        service.broadcast(NotificationMessage.builder().severity(Severity.WARNING).keyword("k").body("b").build());
+
+        assertThat(own.sent).hasSize(1);
+        assertThat(own.sent.get(0).getBody()).startsWith("⚠️ 주의 · stock-pulse · k");
+        assertThat(own.sent.get(0).isSilent()).isTrue();
+    }
+}
