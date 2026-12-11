@@ -55,6 +55,8 @@ class CollectorServiceTest {
 
         assertThat(result.hasRequiredFailure()).isTrue();
         assertThat(result.failedRequiredSources()).containsExactly("naver");
+        // The reason travels with the name so the final failure message can say WHY.
+        assertThat(result.failureReasons()).containsEntry("naver", "boom");
     }
 
     @Test

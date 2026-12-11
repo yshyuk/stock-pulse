@@ -13,6 +13,7 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -97,21 +98,22 @@ public class KrxAllStocksSource implements DataSource {
         return List.of();
     }
 
-    /** All markets for one session date, merged. Empty means "this day had no trading". */
-    private List<RawData> fetchSession(StockPulseProperties.KrxAll cfg, LocalDate sessionDate) {
-        String basDd = sessionDate.format(YMD);
-        Instant now = Instant.now(clock);
-        List<RawData> items = new ArrayList<>();
-
-        for (String endpoint : cfg.getEndpoints()) {
-            JsonNode body;
+    /**
+     * One endpoint for one session, retrying transient failures (5xx, connection errors,
+     * timeouts). Exhausting the attempts THROWS rather than returning empty: empty means "no
+     * trading that day" and would walk back to an older session, reporting stale prices as new.
+     */
+    private JsonNode fetchWithRetry(StockPulseProperties.KrxAll cfg, String endpoint, String basDd) {
+        int maxAttempts = Math.max(1, cfg.getMaxAttempts());
+        String lastError = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                body = webClient.get()
+                return webClient.get()
                         .uri(cfg.getBaseUrl() + "/" + endpoint + "?basDd=" + basDd)
                         .header("AUTH_KEY", cfg.getApiKey())
                         .retrieve()
                         .bodyToMono(JsonNode.class)
-                        .block();
+                        .block(Duration.ofSeconds(cfg.getTimeoutSeconds()));
             } catch (WebClientResponseException.Unauthorized e) {
                 // 401 has two very different causes and the fix differs, so say both rather than
                 // letting the operator guess from a bare status code. Keys also expire yearly.
@@ -120,7 +122,51 @@ public class KrxAllStocksSource implements DataSource {
                                 + "expired/is wrong, or this API has no active subscription — "
                                 + "openapi.krx.co.kr requires BOTH an auth key and a per-service "
                                 + "'API 이용신청'. Response: " + e.getResponseBodyAsString(), e);
+            } catch (WebClientResponseException e) {
+                if (!e.getStatusCode().is5xxServerError()) {
+                    // The request itself is wrong; asking again cannot change the answer.
+                    throw new IllegalStateException("KRX Open API '" + endpoint + "' basDd=" + basDd
+                            + " answered " + e.getStatusCode().value() + " " + e.getStatusText()
+                            + " (not retried): " + e.getResponseBodyAsString(), e);
+                }
+                lastError = e.getStatusCode().value() + " " + e.getStatusText();
+            } catch (Exception e) {
+                // connection refused/reset, or our own timeout — KRX never answered
+                lastError = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
+            if (attempt < maxAttempts) {
+                long delayMs = cfg.getRetryDelayMs() * attempt;
+                log.warn("[collector:krx-all] '{}' basDd={} attempt {}/{} failed: {} — retrying in {}s",
+                        endpoint, basDd, attempt, maxAttempts, lastError, delayMs / 1000);
+                sleep(delayMs);
+            }
+        }
+        throw new IllegalStateException("KRX Open API '" + endpoint + "' basDd=" + basDd + " failed after "
+                + maxAttempts + " attempt(s); last error: " + lastError
+                + ". KRX did not answer (server error or no response) — the source is enabled and the key"
+                + " was not rejected; check KRX/network and rerun once it answers.");
+    }
+
+    private static void sleep(long delayMs) {
+        if (delayMs <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting to retry KRX", ie);
+        }
+    }
+
+    /** All markets for one session date, merged. Empty means "this day had no trading". */
+    private List<RawData> fetchSession(StockPulseProperties.KrxAll cfg, LocalDate sessionDate) {
+        String basDd = sessionDate.format(YMD);
+        Instant now = Instant.now(clock);
+        List<RawData> items = new ArrayList<>();
+
+        for (String endpoint : cfg.getEndpoints()) {
+            JsonNode body = fetchWithRetry(cfg, endpoint, basDd);
 
             JsonNode rows = body == null ? null : body.path("OutBlock_1");
             if (rows == null || !rows.isArray()) {

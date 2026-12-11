@@ -59,6 +59,7 @@ class KrxAllStocksSourceTest {
         cfg.setEnabled(true);
         cfg.setApiKey("test-key");
         cfg.setBaseUrl(server.url("/svc/apis/sto").toString());
+        cfg.setRetryDelayMs(0); // retries are exercised below; waiting a minute each is not
     }
 
     @AfterEach
@@ -181,6 +182,64 @@ class KrxAllStocksSourceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("expired")
                 .hasMessageContaining("이용신청");
+    }
+
+    /**
+     * 2026-12-11: KRX answered 504 after ~2 minutes and the whole day's batch failed on that one
+     * request. A gateway timeout is transient — the same request is worth asking again.
+     */
+    @Test
+    void retriesATransientServerErrorAndThenSucceeds() throws InterruptedException {
+        server.enqueue(new MockResponse().setResponseCode(504));
+        server.enqueue(json(KOSPI));
+        server.enqueue(json(KOSDAQ));
+
+        List<RawData> items = source().collect(LocalDate.parse("2026-09-10"));
+
+        assertThat(items).hasSize(3);
+        assertThat(server.getRequestCount()).isEqualTo(3);
+        // The retry asks for the SAME session — a 5xx says nothing about whether it had trading.
+        assertThat(server.takeRequest().getPath()).contains("stk_bydd_trd").contains("basDd=20260909");
+        assertThat(server.takeRequest().getPath()).contains("stk_bydd_trd").contains("basDd=20260909");
+    }
+
+    @Test
+    void givingUpNamesTheEndpointTheAttemptsAndTheLastError() {
+        props.getCollector().getKrxAll().setMaxAttempts(3);
+        for (int i = 0; i < 3; i++) {
+            server.enqueue(new MockResponse().setResponseCode(504));
+        }
+
+        // A 5xx must NOT be read as "no trading that day" and walk back to an older session —
+        // that would quietly report stale prices as today's.
+        assertThatThrownBy(() -> source().collect(LocalDate.parse("2026-09-10")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("stk_bydd_trd")
+                .hasMessageContaining("20260909")
+                .hasMessageContaining("3 attempt")
+                .hasMessageContaining("504");
+        assertThat(server.getRequestCount()).isEqualTo(3);
+    }
+
+    @Test
+    void aClientErrorOtherThan401IsNotRetried() {
+        server.enqueue(new MockResponse().setResponseCode(400).setBody("bad basDd"));
+
+        // The request itself is wrong; asking again cannot change the answer.
+        assertThatThrownBy(() -> source().collect(LocalDate.parse("2026-09-10")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("400");
+        assertThat(server.getRequestCount()).isEqualTo(1);
+    }
+
+    @Test
+    void aStalledResponseTimesOutAndIsRetried() {
+        props.getCollector().getKrxAll().setTimeoutSeconds(1);
+        server.enqueue(json(KOSPI).setHeadersDelay(3, java.util.concurrent.TimeUnit.SECONDS));
+        server.enqueue(json(KOSPI));
+        server.enqueue(json(KOSDAQ));
+
+        assertThat(source().collect(LocalDate.parse("2026-09-10"))).hasSize(3);
     }
 
     @Test
