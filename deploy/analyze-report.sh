@@ -58,73 +58,97 @@ ANALYSIS_FILE="$REPORT_DIR/$RUN_DATE.analysis.md"
 
 log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*"; }
 
-# 마크다운을 텔레그램 HTML 로 바꾼다.
+# ── 경보 글 양식 (모든 저장소 같은 결과) ──────────────────────────────────────
 #
-# 왜 MarkdownV2 가 아니라 HTML 인가: MarkdownV2 는 _*[]()~`>#+-=|{}.! 를 전부 이스케이프해야
-# 해서 한 글자만 놓쳐도 400 이 난다. HTML 은 & < > 셋만 막으면 되고, 텔레그램이 표나 ## 헤더를
-# 지원하지 않으므로 어차피 변환이 필요하다.
-to_telegram_html() {
-    python3 - "$1" <<'PYEOF'
-import html, re, sys
+# 1행 `{표기} · {근원} · {키워드}`, 2행 요약, 빈 줄, `무슨 일/언제/영향/할 일/볼 곳` 칸.
+# 비어 있는 부분은 줄째 생략한다. 시각은 서버 시간대와 무관하게 KST(UTC+9 고정)로 쓰고,
+# 전체 1000자(글자 수)를 넘으면 끝을 잘라 …를 붙인다(1·2행은 지킨다).
+# 글자 단위로 자르려고 python3 를 쓴다. launchd 에는 LANG/LC_* 가 없어 bash 가 C 로케일로 돌고,
+# ${text:0:1000} 은 바이트로 잘라 한글 한가운데를 끊는다(잘못된 UTF-8 → 텔레그램·디스코드 거절).
+#
+# alert_form LEVEL SOURCE KEYWORD SUMMARY WHAT WHEN LOOK TODO
+#   LEVEL: danger | caution | recovery (모르는 값은 danger). WHEN: ISO-8601, 비면 보내는 시각
+#   (다른 칸이 하나라도 있을 때만 붙인다). AF_NOW 로 보내는 시각을 주입할 수 있다(시험용).
+alert_form() {
+    python3 -c '
+import os, sys
+from datetime import datetime, timedelta, timezone
+level, source, keyword, summary, what, when, look, todo = (sys.argv + [""] * 9)[1:9]
+LABELS = {"danger": "\U0001F6A8 위험", "caution": "⚠️ 주의", "recovery": "✅ 복구"}
+KST = timezone(timedelta(hours=9))
 
-text = sys.argv[1]
-out = []
-for line in text.split("\n"):
-    # 표 구분선(|---|---|)은 텔레그램에서 의미가 없다.
-    if re.fullmatch(r"\s*\|[\s|:-]+\|\s*", line):
-        continue
-    line = html.escape(line, quote=False)
-    line = re.sub(r"^\s*#{1,6}\s*(.+)$", r"<b>\1</b>", line)      # ## 헤더 → 굵게
-    line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", line)           # **굵게**
-    line = re.sub(r"`([^`]+)`", r"<code>\1</code>", line)         # `코드`
-    out.append(line)
-print("\n".join(out))
-PYEOF
+def parse(v):
+    v = v.strip()
+    if v.endswith(("Z", "z")):
+        v = v[:-1] + "+00:00"
+    d = datetime.fromisoformat(v)
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+def kst(v):
+    try:
+        return parse(v).astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
+    except Exception:
+        return v
+
+fields = [("무슨 일", what), ("언제", when), ("영향", ""), ("할 일", todo), ("볼 곳", look)]
+if (what or todo or look) and not when:
+    fields[1] = ("언제", os.environ.get("AF_NOW") or datetime.now(timezone.utc).isoformat())
+head = "%s · %s · %s" % (LABELS.get(level, LABELS["danger"]), source, keyword)
+text = head
+if summary:
+    text += "\n" + summary
+rows = [(k, kst(v) if k == "언제" else v) for k, v in fields if v]
+if rows:
+    text += "\n" + "".join("\n%s: %s" % r for r in rows)
+if len(text) > 1000:
+    text = head[:1000] if len(head) >= 999 else text[:999] + "…"
+sys.stdout.write(text)
+' "$@"
 }
 
-# 텔레그램은 메시지당 4096자 제한이 있다. 줄 경계에서만 자른다 — 태그 한가운데를 자르면
-# 나머지 조각이 깨진 HTML 이 되어 400 이 난다.
-# 목적지는 선택 인자: send_telegram TEXT [TOKEN CHAT_ID]. 생략하면 자기 채널(전역값).
+# danger 만 소리가 난다. caution·recovery 는 무음.
+alert_silent() {
+    [ "$1" = caution ] || [ "$1" = recovery ]
+}
+
+# 텔레그램 경보는 평문이다(parse_mode 없음) — 조건 수식·예외 메시지의 < & 때문에 거절당하지 않는다.
+# 목적지는 선택 인자: send_telegram TEXT [TOKEN CHAT_ID [SILENT]]. 생략하면 자기 채널(전역값).
+# SILENT=1 이면 disable_notification=true. 경보 글은 1000자 이하라 한 번에 보낸다.
 send_telegram() {
     local text="$1"
-    local token="${2-$BOT_TOKEN}" chat="${3-$CHAT_ID}"
+    local token="${2-$BOT_TOKEN}" chat="${3-$CHAT_ID}" silent="${4:-0}"
     if [ -z "$token" ] || [ -z "$chat" ]; then
         log "[analyze] 텔레그램 미설정 — 전송 생략"
         return 1
     fi
-    local html chunk="" line failed=0
-    html="$(to_telegram_html "$text")"
-
-    _tg_post() {
-        [ -z "$1" ] && return 0
-        local resp
-        resp="$(/usr/bin/curl -s --max-time 30 -X POST \
-            "${TELEGRAM_API_BASE}/bot${token}/sendMessage" \
-            -d "chat_id=${chat}" -d "parse_mode=HTML" \
-            --data-urlencode "text=$1")"
-        case "$resp" in
-            *'"ok":true'*) ;;
-            *) log "[analyze] 텔레그램 전송 실패: $(printf '%.200s' "$resp")"; failed=1 ;;
-        esac
-    }
-
-    while IFS= read -r line; do
-        if [ ${#chunk} -gt 0 ] && [ $(( ${#chunk} + ${#line} + 1 )) -gt 3800 ]; then
-            _tg_post "$chunk"
-            chunk="$line"
-        else
-            chunk="${chunk:+$chunk$'\n'}$line"
-        fi
-    done <<< "$html"
-    _tg_post "$chunk"
-    return $failed
+    local resp args=()
+    [ "$silent" = 1 ] && args=(-d "disable_notification=true")
+    resp="$(/usr/bin/curl -s --max-time 30 -X POST \
+        "${TELEGRAM_API_BASE}/bot${token}/sendMessage" \
+        -d "chat_id=${chat}" ${args[@]+"${args[@]}"} \
+        --data-urlencode "text=${text}")"
+    case "$resp" in
+        *'"ok":true'*) return 0 ;;
+        *) log "[analyze] 텔레그램 전송 실패: $(printf '%.200s' "$resp")"; return 1 ;;
+    esac
 }
 
-# 디스코드는 마크다운을 그대로 받으므로 변환이 필요 없다. 제한은 2000자.
-# 목적지는 선택 인자: send_discord TEXT [WEBHOOK_URL]. 생략하면 자기 채널(전역값).
+# 디스코드로 JSON 을 보낸다. 성공이면 0.
+_discord_post() {
+    local url="$1" body="$2" code
+    code="$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+        -H "Content-Type: application/json" -d "$body" "$url")"
+    case "$code" in
+        2*) return 0 ;;
+        *) log "[analyze] 디스코드 전송 실패 (HTTP $code)"; return 1 ;;
+    esac
+}
+
+# 자기 채널 폴백: 같은 경보 글을 embed 없이 content 로. SILENT=1 이면 flags 4096.
+# 목적지는 선택 인자: send_discord TEXT [WEBHOOK_URL [SILENT]]. 생략하면 자기 채널(전역값).
 send_discord() {
     local text="$1"
-    local url="${2-$DISCORD_WEBHOOK_URL}"
+    local url="${2-$DISCORD_WEBHOOK_URL}" silent="${3:-0}"
     if [ -z "$url" ]; then
         # 조용히 건너뛰지 않는다. 실제로 plist 에 DISCORD_WEBHOOK_URL 을 넣지 않은 채
         # "디스코드에 분석만 안 온다" 는 증상으로 한참을 헤맸다. 배치는 보내는데
@@ -132,29 +156,28 @@ send_discord() {
         log "[analyze] 디스코드 미설정(DISCORD_WEBHOOK_URL) — 전송 생략"
         return 1
     fi
-    local chunk="" line failed=0
-    _dc_post() {
-        [ -z "$1" ] && return 0
-        local code
-        code="$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
-            -H "Content-Type: application/json" \
-            -d "$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1]}))' "$1")" \
-            "$url")"
-        case "$code" in
-            2*) ;;
-            *) log "[analyze] 디스코드 전송 실패 (HTTP $code)"; failed=1 ;;
-        esac
-    }
-    while IFS= read -r line; do
-        if [ ${#chunk} -gt 0 ] && [ $(( ${#chunk} + ${#line} + 1 )) -gt 1900 ]; then
-            _dc_post "$chunk"
-            chunk="$line"
-        else
-            chunk="${chunk:+$chunk$'\n'}$line"
-        fi
-    done <<< "$text"
-    _dc_post "$chunk"
-    return $failed
+    _discord_post "$url" "$(python3 -c '
+import json, sys
+d = {"content": sys.argv[1]}
+if sys.argv[2] == "1":
+    d["flags"] = 4096
+print(json.dumps(d))' "$text" "$silent")"
+}
+
+# 공용 경고(#장애): embed. 제목 = 1행(256자 상한), 설명 = 2행부터(앞 빈 줄 제거), 색 = 수준.
+# send_discord_embed LEVEL TEXT URL. caution·recovery 는 flags 4096(무음).
+send_discord_embed() {
+    local level="$1" text="$2" url="$3"
+    _discord_post "$url" "$(python3 -c '
+import json, sys
+level, text = sys.argv[1], sys.argv[2]
+colors = {"danger": 0xE53935, "caution": 0xFBC02D, "recovery": 0x43A047}
+title, _, desc = text.partition("\n")
+d = {"embeds": [{"title": title[:256], "description": desc.lstrip("\n"),
+                 "color": colors.get(level, colors["danger"])}]}
+if level in ("caution", "recovery"):
+    d["flags"] = 4096
+print(json.dumps(d))' "$level" "$text")"
 }
 
 # ── 파일 전송 ───────────────────────────────────────────────────────────────
@@ -179,6 +202,7 @@ send_telegram_file() {
     resp="$(/usr/bin/curl -s --max-time 60 -X POST \
         "${TELEGRAM_API_BASE}/bot${BOT_TOKEN}/sendDocument" \
         -F "chat_id=${CHAT_ID}" \
+        -F "disable_notification=true" \
         -F "caption=${caption}" \
         -F "document=@${path};type=text/markdown")"
     case "$resp" in
@@ -195,7 +219,7 @@ send_discord_file() {
     fi
     # 필드명은 배치의 DiscordNotifier 와 맞춘다(files[0]).
     code="$(/usr/bin/curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
-        -F "content=${content}" \
+        -F "payload_json=$(python3 -c 'import json,sys; print(json.dumps({"content": sys.argv[1], "flags": 4096}))' "$content")" \
         -F "files[0]=@${path};type=text/markdown" \
         "$DISCORD_WEBHOOK_URL")"
     case "$code" in
@@ -204,15 +228,18 @@ send_discord_file() {
     esac
 }
 
-# 설정된 모든 채널로 보낸다. 한쪽이 실패해도 다른 쪽은 시도한다.
+# 자기 채널로 경보를 보낸다(공용 경고 값이 모두 비었을 때의 폴백). 한쪽이 실패해도 다른 쪽은 시도한다.
+# 글은 공용 경고와 같은 경보 양식이고 무음 규칙도 같다. embed 는 쓰지 않는다.
 #
 # 어디로 갔는지 반드시 남긴다. 2026-09-25 분석이 타임아웃으로 실패했을 때 로그가
 # "실패 (exit=143)" 에서 끝나 있어, 실패 알림이 실제로 전달됐는지 로그만으로는
 # 알 수 없었다. 알림이 갔는지 모르는 상태는 알림이 없는 것과 다르지 않다.
+# notify LEVEL TEXT
 notify() {
-    local sent=""
-    send_telegram "$1" && sent="${sent}텔레그램 "
-    send_discord "$1" && sent="${sent}디스코드 "
+    local silent=0 sent=""
+    alert_silent "$1" && silent=1
+    send_telegram "$2" "$BOT_TOKEN" "$CHAT_ID" "$silent" && sent="${sent}텔레그램 "
+    send_discord "$2" "$DISCORD_WEBHOOK_URL" "$silent" && sent="${sent}디스코드 "
     if [ -n "$sent" ]; then
         log "[analyze] 실패 알림 전송: ${sent% }"
     else
@@ -222,22 +249,23 @@ notify() {
 
 # 공용 경고(ops)로 보낸다. 실패 알림 전용이다 — 정상 결과(notify_file)는 쓰지 않는다.
 #   - OPS_* 값이 하나라도 있으면 설정된 ops 목적지에만 보낸다. 자기 채널로 폴백하지 않는다.
-#   - 하나도 없으면 지금까지처럼 notify(자기 채널)로 보낸다.
-# 첫 줄에 [stock-pulse] 를 붙이고 1000자에서 자른다. 토큰·URL 은 로그에 남기지 않는다.
+#   - 하나도 없으면 같은 경보 글을 notify(자기 채널)로 보낸다.
+# notify_ops LEVEL KEYWORD SUMMARY [WHAT [TODO]]
+#   글은 alert_form 이 만든다(근원 stock-pulse, 1000자 절단). 토큰·URL 은 로그에 남기지 않는다.
 notify_ops() {
+    local level="$1" text sent="" silent=0
+    text="$(alert_form "$level" stock-pulse "$2" "$3" "${4-}" "" "" "${5-}")" || text=""
+    [ -n "$text" ] || text="$2"
+    alert_silent "$level" && silent=1
     if [ -z "$OPS_BOT_TOKEN" ] && [ -z "$OPS_CHAT_ID" ] && [ -z "$OPS_DISCORD_WEBHOOK_URL" ]; then
-        notify "$1"
+        notify "$level" "$text"
         return
     fi
-    local text="[stock-pulse] $1" sent=""
-    # 글자 단위로 자른다. launchd 에는 LANG/LC_* 가 없어 bash 가 C 로케일로 돌고, ${text:0:1000} 은
-    # 바이트로 잘라 한글 한가운데를 끊는다(잘못된 UTF-8 → 텔레그램 400 / 디스코드 거절).
-    text="$(python3 -c 'import sys; sys.stdout.write(sys.argv[1][:1000])' "$text")"
     if [ -n "$OPS_BOT_TOKEN" ] && [ -n "$OPS_CHAT_ID" ]; then
-        send_telegram "$text" "$OPS_BOT_TOKEN" "$OPS_CHAT_ID" && sent="${sent}텔레그램(ops) "
+        send_telegram "$text" "$OPS_BOT_TOKEN" "$OPS_CHAT_ID" "$silent" && sent="${sent}텔레그램(ops) "
     fi
     if [ -n "$OPS_DISCORD_WEBHOOK_URL" ]; then
-        send_discord "$text" "$OPS_DISCORD_WEBHOOK_URL" && sent="${sent}디스코드(ops) "
+        send_discord_embed "$level" "$text" "$OPS_DISCORD_WEBHOOK_URL" && sent="${sent}디스코드(ops) "
     fi
     if [ -n "$sent" ]; then
         log "[analyze] 공용 경고 전송: ${sent% }"
@@ -307,13 +335,11 @@ if $home_clean && [ -n "$HOME" ] && [ ! -d "$HOME" ]; then
 fi
 if [ -n "$env_problem" ]; then
     log "[analyze] 환경변수가 잘못되어 중단합니다 — plist 의 EnvironmentVariables 를 고치세요"
-    notify_ops "⚠️ StockPulse 2차 분석 중단 ($RUN_DATE)
-
-환경변수 값이 잘못되었습니다: ${env_problem% }
-
+    notify_ops danger "2차 분석 중단" "$RUN_DATE 리포트" \
+"환경변수 값이 잘못되었습니다: ${env_problem% }
 plist 의 EnvironmentVariables 에 앞뒤 공백이 섞였거나 경로가 실재하지 않습니다.
-이대로 두면 claude 가 출력 없이 멈춥니다(실제로 그렇게 이틀치 분석을 잃었습니다).
-확인: plutil -p ~/Library/LaunchAgents/com.stockpulse.analyze.plist"
+이대로 두면 claude 가 출력 없이 멈춥니다(실제로 그렇게 이틀치 분석을 잃었습니다)." \
+"plutil -p ~/Library/LaunchAgents/com.stockpulse.analyze.plist 로 확인"
     exit 1
 fi
 
@@ -347,12 +373,10 @@ fi
 
 if [ ! -x "$CLAUDE_BIN" ]; then
     log "[analyze] claude CLI 를 찾을 수 없음: $CLAUDE_BIN"
-    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
-claude CLI 를 찾을 수 없습니다: $CLAUDE_BIN
-CLAUDE_BIN 환경변수를 확인하세요.
-
-버전을 고정해 둔 경우, 업데이터가 그 버전을 정리했을 수 있습니다.
-설치된 버전 목록: ls -lt ~/.local/share/claude/versions/"
+    notify_ops danger "2차 분석 실패" "$RUN_DATE 리포트" \
+"claude CLI 를 찾을 수 없습니다: $CLAUDE_BIN
+버전을 고정해 둔 경우, 업데이터가 그 버전을 정리했을 수 있습니다." \
+"CLAUDE_BIN 환경변수를 확인하세요. 설치된 버전 목록: ls -lt ~/.local/share/claude/versions/"
     exit 1
 fi
 
@@ -391,8 +415,8 @@ fi
 
 if [ ! -f "$PROMPT_FILE" ]; then
     log "[analyze] 프롬프트 파일 없음: $PROMPT_FILE"
-    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
-프롬프트 파일을 찾을 수 없습니다: $PROMPT_FILE"
+    notify_ops danger "2차 분석 실패" "$RUN_DATE 리포트" \
+"프롬프트 파일을 찾을 수 없습니다: $PROMPT_FILE"
     exit 1
 fi
 
@@ -400,8 +424,8 @@ fi
 # "An unknown error occurred" 만 남기고 죽어 원인 파악이 어렵다 — 먼저 확인한다.
 if ! ls . >/dev/null 2>&1; then
     log "[analyze] 현재 디렉터리를 읽을 수 없음: $(pwd) — plist 의 WorkingDirectory 를 확인하세요"
-    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
-작업 디렉터리를 읽을 수 없습니다: $(pwd)"
+    notify_ops danger "2차 분석 실패" "$RUN_DATE 리포트" \
+"작업 디렉터리를 읽을 수 없습니다: $(pwd)"
     exit 1
 fi
 
@@ -572,8 +596,8 @@ ${TIMEOUT_SEC}s 안에 끝나지 않아 중단했습니다. 정상은 20~40초�
     fi
 
     log "[analyze] 실패 (exit=$STATUS, ${ATTEMPTS}회 시도): $DETAIL"
-    notify_ops "⚠️ StockPulse 2차 분석 실패 ($RUN_DATE)
-exit=$STATUS
+    notify_ops danger "2차 분석 실패" "$RUN_DATE 리포트" \
+"exit=$STATUS
 $DETAIL$HINT"
     exit 1
 fi
@@ -592,10 +616,10 @@ log "[analyze] 완료 — ${#ANALYSIS}자"
 } > "$ANALYSIS_FILE"
 log "[analyze] 저장: $ANALYSIS_FILE"
 
-if ! notify_file "$ANALYSIS_FILE" "🔍 StockPulse 2차 분석 — $RUN_DATE"; then
+if ! notify_file "$ANALYSIS_FILE" "📊 리포트 · stock-pulse · ${RUN_DATE} 2차 분석"; then
     log "[analyze] 전 채널 전송 실패 — 분석은 $ANALYSIS_FILE 에 남아 있습니다"
-    notify_ops "⚠️ StockPulse 2차 분석 전송 실패 ($RUN_DATE)
-분석 파일은 로컬에 남아 있습니다: $ANALYSIS_FILE"
+    notify_ops danger "2차 분석 전송 실패" "$RUN_DATE 리포트" \
+"분석 파일은 로컬에 남아 있습니다: $ANALYSIS_FILE"
     exit 1
 fi
 
