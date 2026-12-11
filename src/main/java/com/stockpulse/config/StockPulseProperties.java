@@ -340,6 +340,25 @@ public class StockPulseProperties {
          * rows, and walking back finds the last real session without needing a market calendar.
          */
         private int maxLookbackDays = 7;
+
+        /**
+         * Total attempts per request, including the first. Only 5xx, connection errors and
+         * timeouts retry — KRX answered 504 after ~2 minutes on 2026-12-11 and the whole run
+         * failed on that single request. 4xx are not retried: asking again cannot fix them.
+         */
+        private int maxAttempts = 4;
+
+        /**
+         * Base delay between attempts, multiplied by the attempt number (1, 2, 3 min by
+         * default). A gateway timeout is an overloaded upstream; hammering it does not help.
+         */
+        private long retryDelayMs = 60_000;
+
+        /**
+         * Per-attempt timeout. Above KRX's own ~120 s gateway timeout on purpose, so we see its
+         * 504 rather than cutting it off — but bounded, so a stalled socket cannot hang the run.
+         */
+        private int timeoutSeconds = 180;
     }
 
     /** Naver Finance realtime price source (unofficial polling endpoint). Off by default. */

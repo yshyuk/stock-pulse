@@ -41,6 +41,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -174,9 +175,9 @@ public class BatchPipeline {
                     return;
                 }
                 case FAIL -> throw new IllegalStateException(
-                        "No price data collected for trading day " + runDate
-                                + " — check that a price source is enabled (NAVER_ENABLED / KRX_ALL_ENABLED). "
-                                + "Collected " + raw.size() + " raw item(s) from all sources.");
+                        "No price data collected for trading day " + runDate + " — "
+                                + noPriceCause(collected)
+                                + " Collected " + raw.size() + " raw item(s) from all sources.");
                 case PROCEED -> { /* normal path */ }
             }
 
@@ -430,6 +431,22 @@ public class BatchPipeline {
             line += " — " + result.reason();
         }
         return line;
+    }
+
+    /**
+     * Why there are no prices. A source that was enabled but FAILED is a different problem — and
+     * a different fix — from no source being enabled; the message used to always say the latter.
+     */
+    static String noPriceCause(CollectionResult collected) {
+        if (collected.hasRequiredFailure()) {
+            List<String> parts = new ArrayList<>();
+            for (String name : collected.failedRequiredSources()) {
+                String reason = collected.failureReasons().get(name);
+                parts.add(reason == null ? name : name + ": " + reason);
+            }
+            return "required price source(s) failed: " + String.join("; ", parts) + ".";
+        }
+        return "no price source returned data; check that one is enabled (NAVER_ENABLED / KRX_ALL_ENABLED).";
     }
 
     private void notifyPartialFailure(boolean degraded, CollectionResult collected, DispatchResult dispatch) {
