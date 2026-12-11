@@ -83,4 +83,30 @@ class TelegramNotifierTest {
         // Should not throw or make any request.
         disabled.send(NotificationMessage.builder().title("x").body("y").build());
     }
+
+    @Test
+    void silentAddsDisableNotification() throws InterruptedException {
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"ok\":true}"));
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"ok\":true}"));
+
+        notifier.send(NotificationMessage.builder().severity(NotificationMessage.Severity.WARNING)
+                .title("t").body("b").silent(true).build());
+        notifier.send(NotificationMessage.builder().severity(NotificationMessage.Severity.FAILURE)
+                .title("t").body("b").build());
+
+        assertThat(server.takeRequest().getBody().readUtf8()).contains("disable_notification=true");
+        assertThat(server.takeRequest().getBody().readUtf8()).doesNotContain("disable_notification");
+    }
+
+    @Test
+    void silentDocumentAddsDisableNotification(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+        Path report = tmp.resolve("r.md");
+        Files.writeString(report, "# report body");
+        server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"ok\":true}"));
+
+        notifier.send(NotificationMessage.builder().severity(NotificationMessage.Severity.SUCCESS)
+                .title("t").attachmentPath(report.toString()).silent(true).build());
+
+        assertThat(server.takeRequest().getBody().readUtf8()).contains("disable_notification").contains("true");
+    }
 }

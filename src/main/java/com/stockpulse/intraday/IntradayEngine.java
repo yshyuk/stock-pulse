@@ -7,6 +7,7 @@ import com.stockpulse.intraday.order.OrderService;
 import com.stockpulse.intraday.position.PositionManager;
 import com.stockpulse.intraday.recon.ReconciliationService;
 import com.stockpulse.intraday.signal.SignalEvaluator;
+import com.stockpulse.notification.AlertForm;
 import com.stockpulse.notification.NotificationMessage;
 import com.stockpulse.notification.NotificationService;
 import com.stockpulse.plan.PlanCandidate;
@@ -94,7 +95,8 @@ public class IntradayEngine {
         if (activePlan == null) {
             log.warn("[engine] no usable plan for {} — EXIT-ONLY mode (broker={}, mode={})",
                     activeDate, broker.name(), mode);
-            notify(NotificationMessage.Severity.FAILURE, "⚠️ 장중 엔진: 플랜 없음 (청산 전용)",
+            notify(NotificationMessage.Severity.FAILURE, AlertForm.AlertLevel.CAUTION,
+                    "⚠️ 장중 엔진: 플랜 없음 (청산 전용)",
                     activeDate + " 플랜이 없어 신규 진입 없이 보유 포지션 청산만 수행합니다.");
         } else {
             int n = activePlan.getCandidates() == null ? 0 : activePlan.getCandidates().size();
@@ -146,9 +148,14 @@ public class IntradayEngine {
     }
 
     private void notify(NotificationMessage.Severity severity, String title, String body) {
+        notify(severity, null, title, body);
+    }
+
+    /** {@code opsLevel} null 이면 심각도의 기본 수준(FAILURE→위험). */
+    private void notify(NotificationMessage.Severity severity, AlertForm.AlertLevel opsLevel, String title, String body) {
         try {
             notificationService.broadcast(NotificationMessage.builder()
-                    .severity(severity).title(title).body(body).build());
+                    .severity(severity).opsLevel(opsLevel).title(title).body(body).build());
         } catch (Exception e) {
             log.warn("[engine] notification failed (ignored): {}", e.getMessage());
         }

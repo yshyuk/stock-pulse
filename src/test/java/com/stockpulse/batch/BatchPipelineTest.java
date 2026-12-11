@@ -224,6 +224,19 @@ class BatchPipelineTest {
     }
 
     @Test
+    void successCaptionIsReportForm() throws Exception {
+        tradingDayWithSession(SESSION);
+
+        pipeline.run(WEDNESDAY);
+
+        ArgumentCaptor<NotificationMessage> sent = ArgumentCaptor.forClass(NotificationMessage.class);
+        verify(notificationService).broadcast(sent.capture());
+        assertThat(sent.getValue().getTitle()).isEqualTo("📊 리포트 · stock-pulse · 2026-09-09 아침 리포트");
+        assertThat(sent.getValue().isSilent()).isTrue();
+        assertThat(sent.getValue().getBody()).startsWith("종목 ").contains("소요");
+    }
+
+    @Test
     void createdReportIsShownInSuccessMessage() throws Exception {
         properties.getReportDispatch().setEnabled(true);
         tradingDayWithSession(SESSION);
