@@ -168,6 +168,25 @@ class BatchPipelineTest {
         assertThat(planned.getValue()).hasSize(3);
     }
 
+    /**
+     * 2026-12-11: KRX timed out, and the failure said "check that a price source is enabled".
+     * It was enabled. When a required source FAILED, the message must say which and why.
+     */
+    @Test
+    void aFailedRequiredSourceIsNamedWithItsReasonInsteadOfTheEnableHint() {
+        when(collectorService.collectAll(any())).thenReturn(new CollectionResult(
+                List.of(), List.of("krx-all"), null,
+                java.util.Map.of("krx-all", "504 Gateway Timeout after 4 attempt(s)")));
+        when(metricProcessor.process(anyList())).thenReturn(List.of());
+
+        assertThatThrownBy(() -> pipeline.run(WEDNESDAY))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("No price data collected")
+                .hasMessageContaining("krx-all")
+                .hasMessageContaining("504 Gateway Timeout")
+                .message().doesNotContain("NAVER_ENABLED");
+    }
+
     @Test
     void collectingNoPricesOnATradingDayFailsAndNotifies() {
         when(metricProcessor.process(anyList())).thenReturn(List.of());
