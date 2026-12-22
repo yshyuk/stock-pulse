@@ -1,0 +1,5 @@
+# Registered here (not as beans) because both must work before/without a refreshed context.
+org.springframework.boot.env.EnvironmentPostProcessor=\
+com.stockpulse.batch.BatchWebTypePostProcessor
+org.springframework.context.ApplicationListener=\
+com.stockpulse.batch.StartupFailureAlerter
