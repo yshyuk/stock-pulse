@@ -81,18 +81,28 @@ public class StartupFailureAlerter implements ApplicationListener<ApplicationFai
         return AlertForm.format(AlertLevel.DANGER, AlertForm.SOURCE, "배치 시작 실패", null, fields, Instant.now());
     }
 
-    /** Deepest cause message, e.g. "Port 8080 was already in use". */
+    /**
+     * The deepest cause plus the exception wrapping it. The deepest one alone is often too generic:
+     * a port clash ends in "BindException: Address already in use", and only its wrapper
+     * (PortInUseException) names the port.
+     */
     static String rootCause(Throwable failure) {
         if (failure == null) {
             return "원인 미상";
         }
-        Throwable t = failure;
-        while (t.getCause() != null && t.getCause() != t) {
-            t = t.getCause();
+        Throwable wrapper = null;
+        Throwable root = failure;
+        while (root.getCause() != null && root.getCause() != root) {
+            wrapper = root;
+            root = root.getCause();
         }
+        return wrapper == null ? describe(root) : describe(wrapper) + " ← " + describe(root);
+    }
+
+    private static String describe(Throwable t) {
         String msg = t.getMessage();
         String text = t.getClass().getSimpleName() + (msg == null || msg.isBlank() ? "" : ": " + msg.strip());
-        return text.length() > 300 ? text.substring(0, 300) + "…" : text;
+        return text.length() > 200 ? text.substring(0, 200) + "…" : text;
     }
 
     private void alert(Environment env, String text) {

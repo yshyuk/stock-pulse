@@ -18,7 +18,8 @@ class StartupFailureAlerterTest {
     private final StartupFailureAlerter alerter = new StartupFailureAlerter((url, body) -> posts.add(new String[]{url, body}));
 
     private static final Exception PORT_IN_USE = new IllegalStateException("Failed to start bean 'webServerStartStop'",
-            new RuntimeException("Port 8080 was already in use."));
+            new org.springframework.boot.web.server.PortInUseException(8080,
+                    new java.net.BindException("Address already in use")));
 
     private ApplicationFailedEvent event(MockEnvironment env) {
         GenericApplicationContext ctx = new GenericApplicationContext();
@@ -39,7 +40,7 @@ class StartupFailureAlerterTest {
         assertThat(posts).hasSize(2);
         assertThat(posts.get(0)[0]).isEqualTo("https://api.telegram.org/botT/sendMessage");
         assertThat(posts.get(0)[1]).contains("\"chat_id\":\"42\"", "🚨 위험 · stock-pulse · 배치 시작 실패",
-                "Port 8080 was already in use.");
+                "Port 8080 is already in use", "BindException: Address already in use");
         assertThat(posts.get(1)[0]).isEqualTo("https://discord.test/hook");
     }
 
