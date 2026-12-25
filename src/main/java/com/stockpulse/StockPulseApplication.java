@@ -12,8 +12,9 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
  * runs the pipeline a single time and then terminates the JVM. There is intentionally
  * no {@code @Scheduled} / {@code @EnableScheduling} here — scheduling is the OS's job.
  *
- * <p>The web context is still started (kept minimal) so a future read-only report API
- * can be added without restructuring, and so a health endpoint exists.
+ * <p>A batch run starts no web server ({@link com.stockpulse.batch.BatchWebTypePostProcessor}):
+ * binding 8080 only added a way to fail. The read API ({@code /api/reports}, {@code /api/health})
+ * is served when started with {@code --stockpulse.batch.auto-run=false}.
  */
 @SpringBootApplication
 @ConfigurationPropertiesScan
