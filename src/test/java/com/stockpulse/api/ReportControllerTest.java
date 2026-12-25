@@ -19,7 +19,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(ReportController.class)
+// auto-run=false keeps the servlet context (BatchWebTypePostProcessor turns it off for batch runs).
+@WebMvcTest(controllers = ReportController.class, properties = "stockpulse.batch.auto-run=false")
 class ReportControllerTest {
 
     @Autowired

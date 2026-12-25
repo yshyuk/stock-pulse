@@ -7,8 +7,9 @@ spring:
     name: stock-pulse
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:local}
-  # Batch-style: the web server is kept minimal (reserved for a future read API) and the
-  # process exits right after the run via BatchRunner. There is no @Scheduled here —
+  # Batch-style: a batch run starts no web server (BatchWebTypePostProcessor) and the
+  # process exits right after the run via BatchRunner. server.* below applies only to the
+  # read-API mode (--stockpulse.batch.auto-run=false) and the intraday profile. There is no @Scheduled here —
   # scheduling is owned by the OS (launchd).
   main:
     banner-mode: "off"
