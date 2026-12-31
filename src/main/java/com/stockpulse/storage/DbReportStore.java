@@ -24,6 +24,12 @@ public class DbReportStore implements ReportStore {
         return "db";
     }
 
+    /** History only: the analysis job, the notification and stock-api all work without this row. */
+    @Override
+    public boolean isRequired() {
+        return false;
+    }
+
     @Override
     @Transactional
     public void save(Report report) {

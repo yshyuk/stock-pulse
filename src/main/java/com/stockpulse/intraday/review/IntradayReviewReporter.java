@@ -1,5 +1,6 @@
 package com.stockpulse.intraday.review;
 
+import com.stockpulse.calendar.KrxCalendar;
 import com.stockpulse.intraday.MarketClock;
 import com.stockpulse.intraday.domain.PositionRecord;
 import com.stockpulse.intraday.domain.PositionRecordRepository;
@@ -8,7 +9,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -32,7 +32,7 @@ public class IntradayReviewReporter {
 
     /** Markdown "전일 매매 요약" section for the batch report generated on {@code runDate}. */
     public String morningSection(LocalDate runDate) {
-        LocalDate reviewDate = previousTradingDay(runDate);
+        LocalDate reviewDate = KrxCalendar.previousTradingDay(runDate);
 
         List<PositionRecord> closed = positionRepository.findByStatus(PositionStatus.CLOSED).stream()
                 .filter(p -> p.getClosedAt() != null
@@ -91,15 +91,6 @@ public class IntradayReviewReporter {
                     .append(" |\n");
         }
         sb.append("\n");
-    }
-
-    /** Most recent weekday strictly before {@code runDate}. (Holiday calendar TODO — weekend-only.) */
-    private LocalDate previousTradingDay(LocalDate runDate) {
-        LocalDate d = runDate.minusDays(1);
-        while (d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY) {
-            d = d.minusDays(1);
-        }
-        return d;
     }
 
     private String plain(BigDecimal v) {

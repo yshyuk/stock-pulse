@@ -46,6 +46,13 @@ class EmptyRunPolicyTest {
     }
 
     @Test
+    void aHolidayIsSkippedEvenWhenPricesArrive() {
+        // 2026-12-25 stored the 12-24 session, and 12-28 stored it again: 2,775 identical rows.
+        assertThat(policy.decide(LocalDate.of(2026, 12, 25), 2775)).isEqualTo(EmptyRunPolicy.Decision.SKIP);
+        assertThat(policy.decide(LocalDate.of(2027, 1, 1), 0)).isEqualTo(EmptyRunPolicy.Decision.SKIP);
+    }
+
+    @Test
     void usesTheRunDateNotToday() {
         // Re-running a missed Wednesday must still demand data, even if executed on a Sunday.
         assertThat(policy.decide(WEDNESDAY, 0)).isEqualTo(EmptyRunPolicy.Decision.FAIL);

@@ -29,6 +29,7 @@ class MarketClockTest {
         assertThat(clock.isTradingDay(LocalDate.of(2026, 7, 18))).isFalse(); // Saturday
         assertThat(clock.isTradingDay(LocalDate.of(2026, 7, 19))).isFalse(); // Sunday
         assertThat(clock.isTradingDay(LocalDate.of(2026, 7, 16))).isTrue();  // Thursday
+        assertThat(clock.isTradingDay(LocalDate.of(2027, 1, 1))).isFalse();  // holiday
     }
 
     @Test

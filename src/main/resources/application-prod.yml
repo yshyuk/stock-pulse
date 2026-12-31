@@ -9,9 +9,10 @@ spring:
     password: ${DB_PASSWORD}
   jpa:
     hibernate:
-      # `update` keeps the schema in sync for this simple single-table app.
-      # TODO: switch to a migration tool (Flyway/Liquibase) + `validate` for stricter control.
-      ddl-auto: update
+      # Never `update`: it re-ran ALTER TABLE on four tables at every start (enum/LONGTEXT columns).
+      # `validate` only checks, and a mismatch stops the start with an alert. Schema changes and
+      # first installs are applied by hand — see "DB 스키마" in CLAUDE.md.
+      ddl-auto: validate
     properties:
       hibernate:
         dialect: org.hibernate.dialect.MySQLDialect
