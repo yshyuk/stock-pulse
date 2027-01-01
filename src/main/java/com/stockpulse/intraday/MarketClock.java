@@ -40,12 +40,14 @@ public class MarketClock {
 
     /** True while the market is open on a trading day: [open, close] in KST. */
     public boolean isWithinSession(Instant instant) {
-        if (!isTradingDay(dateAt(instant))) {
+        LocalDate date = dateAt(instant);
+        if (!isTradingDay(date)) {
             return false;
         }
         LocalTime t = timeAt(instant);
         IntradayProperties.Session s = properties.getSession();
-        return !t.isBefore(s.getOpen()) && !t.isAfter(s.getClose());
+        LocalTime open = KrxCalendar.regularSessionOpen(date, s.getOpen());
+        return !t.isBefore(open) && !t.isAfter(s.getClose());
     }
 
     /** True at/after the unfilled-order cleanup time on a trading day. */

@@ -2,6 +2,8 @@ package com.stockpulse.calendar;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -12,7 +14,8 @@ import java.util.stream.Stream;
  *
  * <p>The list is maintained by hand, once a year, from the government's 월력요항 and the KRX notice.
  * Only weekday closures are listed. One-off closures (elections, 임시공휴일) must be added when
- * announced. A year missing from the list falls back to weekend-only; {@link #covers} lets the
+ * announced, as must any exceptional delayed openings. A year missing from the list falls
+ * back to weekend-only; {@link #covers} lets the
  * batch say so instead of drifting silently.
  */
 public final class KrxCalendar {
@@ -50,6 +53,17 @@ public final class KrxCalendar {
             "2027-12-27",                               // 성탄절 대체
             "2027-12-31"                                // 연말 휴장
     ).map(LocalDate::parse).collect(Collectors.toUnmodifiableSet());
+
+    // KRX regular-session opening delays, maintained with the annual market calendar.
+    // 2027 notice: https://kind.krx.co.kr/external/2026/12/17/000119/20261216003059/99303.htm
+    private static final Map<LocalDate, LocalTime> DELAYED_OPENS = Map.of(
+            LocalDate.of(2027, 1, 4), LocalTime.of(10, 0));
+
+    /** Never open before an announced delayed opening or the configured session start. */
+    public static LocalTime regularSessionOpen(LocalDate date, LocalTime configuredOpen) {
+        LocalTime delayedOpen = DELAYED_OPENS.getOrDefault(date, configuredOpen);
+        return delayedOpen.isAfter(configuredOpen) ? delayedOpen : configuredOpen;
+    }
 
     private KrxCalendar() {
     }
