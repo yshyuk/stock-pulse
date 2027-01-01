@@ -29,6 +29,8 @@ import com.stockpulse.report.dispatch.ReportDispatcher;
 import com.stockpulse.report.dispatch.ReportPayload;
 import com.stockpulse.report.dispatch.ReportPayloadBuilder;
 import com.stockpulse.screening.ScreeningStage;
+import com.stockpulse.storage.DbReportStore;
+import com.stockpulse.storage.FileReportStore;
 import com.stockpulse.storage.ReportStore;
 import com.stockpulse.timeseries.DailyStockSnapshot;
 import com.stockpulse.timeseries.DerivedMetrics;
@@ -61,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -136,13 +139,17 @@ class BatchPipelineTest {
     }
 
     private BatchPipeline pipelineWith(PlanDispatcher plans, ReportDispatcher reports) {
+        return pipelineWith(plans, reports, List.of(reportStore));
+    }
+
+    private BatchPipeline pipelineWith(PlanDispatcher plans, ReportDispatcher reports, List<ReportStore> stores) {
         ScreeningStage screeningStage = new ScreeningStage(properties, new RuleEvaluator());
         return new BatchPipeline(new CredentialExpiryChecker(properties),
                 collectorService, metricProcessor, disclosureProcessor,
                 snapshotService, new EmptyRunPolicy(), marketStage, planStage, plans,
                 intradayReviewReporter, screeningStage, reportService, reportAnalyzer,
                 payloadBuilder, reports,
-                List.of(reportStore), notificationService, properties, CLOCK);
+                stores, notificationService, properties, CLOCK);
     }
 
     @Test
@@ -346,6 +353,75 @@ class BatchPipelineTest {
         verify(notificationService, org.mockito.Mockito.never()).notifyOps(any());
     }
 
+    // ── report storage (5) ──────────────────────────────────────────────────
+
+    /**
+     * 2026-12-31: the DB refused the report (duplicate key) after the file was already written, and
+     * the hand-off to stock-api never ran.
+     */
+    @Test
+    void dbStoreFailureStillDispatchesAndIsReported() throws Exception {
+        properties.getReportDispatch().setEnabled(true);
+        tradingDayWithSession(SESSION);
+        reportServer.enqueue(new MockResponse().setResponseCode(202));
+        ReportStore file = store("file", true);
+        ReportStore db = store("db", false);
+        doThrow(new IllegalStateException("Duplicate entry '80'")).when(db).save(any());
+
+        pipelineWith(List.of(db, file)).run(WEDNESDAY);
+
+        verify(file).save(any());
+        assertThat(reportServer.getRequestCount()).isEqualTo(1);
+        assertThat(successBody()).contains("리포트 저장 실패", "db", "Duplicate entry '80'");
+        ArgumentCaptor<String> line = ArgumentCaptor.forClass(String.class);
+        verify(notificationService).notifyOps(line.capture());
+        assertThat(line.getValue()).startsWith("리포트 일부 실패").contains("db", "Duplicate entry '80'");
+    }
+
+    @Test
+    void fileStoreFailureStillFailsTheBatch() {
+        // The analysis job and the notification attachment both read the file.
+        properties.getReportDispatch().setEnabled(true);
+        tradingDayWithSession(SESSION);
+        ReportStore file = store("file", true);
+        doThrow(new IllegalStateException("disk full")).when(file).save(any());
+
+        assertThatThrownBy(() -> pipelineWith(List.of(file, store("db", false))).run(WEDNESDAY))
+                .hasMessageContaining("disk full");
+
+        assertThat(reportServer.getRequestCount()).isZero();
+    }
+
+    @Test
+    void onlyTheDbStoreIsOptional() {
+        assertThat(new DbReportStore(null).isRequired()).isFalse();
+        assertThat(new FileReportStore(properties).isRequired()).isTrue();
+    }
+
+    // ── market calendar ─────────────────────────────────────────────────────
+
+    @Test
+    void aHolidayStoresNothingEvenWhenPricesArrive() throws Exception {
+        tradingDayWithSession(LocalDate.of(2026, 12, 30));
+
+        pipeline.run(LocalDate.of(2027, 1, 1));
+
+        verify(snapshotService, never()).record(any(), anyList());
+        verify(reportStore, never()).save(any());
+        verify(notificationService, never()).broadcast(any());
+    }
+
+    @Test
+    void warnsOpsWhenTheHolidayListIsAboutToRunOut() throws Exception {
+        tradingDayWithSession(SESSION);
+
+        pipeline.run(LocalDate.of(2027, 12, 20));
+
+        ArgumentCaptor<String> line = ArgumentCaptor.forClass(String.class);
+        verify(notificationService).notifyOps(line.capture());
+        assertThat(line.getValue()).contains("휴장일", "2027");
+    }
+
     @Test
     void missingSessionDateSkipsReportDispatch() throws Exception {
         // e.g. KRX off and only the realtime Naver feed ran — the session is unknown, never guessed
@@ -405,6 +481,18 @@ class BatchPipelineTest {
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
+
+    private BatchPipeline pipelineWith(List<ReportStore> stores) {
+        return pipelineWith(planDispatcher,
+                new ReportDispatcher(properties, payloadBuilder, WebClient.builder().build()), stores);
+    }
+
+    private ReportStore store(String name, boolean required) {
+        ReportStore store = mock(ReportStore.class);
+        when(store.storeName()).thenReturn(name);
+        when(store.isRequired()).thenReturn(required);
+        return store;
+    }
 
     /** A normal weekday run whose collector reported {@code session} (null = no source reported one). */
     private void tradingDayWithSession(LocalDate session) {

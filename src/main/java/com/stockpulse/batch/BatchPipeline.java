@@ -2,6 +2,7 @@ package com.stockpulse.batch;
 
 import com.stockpulse.analysis.AnalysisResult;
 import com.stockpulse.analysis.ReportAnalyzer;
+import com.stockpulse.calendar.KrxCalendar;
 import com.stockpulse.collector.CollectionResult;
 import com.stockpulse.collector.CollectorService;
 import com.stockpulse.config.StockPulseProperties;
@@ -67,6 +68,9 @@ public class BatchPipeline {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     /** The market's calendar: "today" for the report hand-off is the KST date. */
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+
+    /** How long before the holiday list runs out to start saying so. */
+    private static final int CALENDAR_NOTICE_DAYS = 14;
 
     private final CredentialExpiryChecker credentialExpiryChecker;
     private final CollectorService collectorService;
@@ -230,10 +234,8 @@ public class BatchPipeline {
                 }
             }
 
-            // 5) store to all sinks (file + db)
-            for (ReportStore store : reportStores) {
-                store.save(report);
-            }
+            // 5) store to all sinks (file + db). Only a required store's failure stops the run.
+            List<String> storeFailures = storeReport(report);
 
             // 5b) hand the finished plan (advisory included, for audit) to the external execution
             //     consumer. Best-effort by design: a delivery failure means "no agent signals
@@ -246,12 +248,14 @@ public class BatchPipeline {
                     dispatchReport(runDate, degraded, collected.sessionDate(), report, screened);
 
             // 6) notify success — surfacing a failed hand-off, which is otherwise invisible
-            notificationService.broadcast(successMessage(report, screened, start, dispatch, reportDispatch));
+            notificationService.broadcast(successMessage(
+                    report, screened, start, storeFailures, dispatch, reportDispatch));
 
             // 6b) partial failure: the report went to the own channel; also leave one line in the
             //     shared ops channel (a no-op when ops is not configured — the report already
             //     carries the warning).
-            notifyPartialFailure(degraded, collected, dispatch);
+            notifyPartialFailure(degraded, collected, storeFailures, dispatch);
+            notifyCalendarRunningOut(runDate);
 
             log.info("==== StockPulse batch pipeline SUCCESS in {} ====", elapsed(start));
         } catch (Exception e) {
@@ -328,6 +332,26 @@ public class BatchPipeline {
         }
     }
 
+    /**
+     * Saves to every store. A required store's failure is thrown; an optional one's is returned as
+     * "name — reason" so the caller can report it.
+     */
+    private List<String> storeReport(Report report) {
+        List<String> failures = new ArrayList<>();
+        for (ReportStore store : reportStores) {
+            try {
+                store.save(report);
+            } catch (RuntimeException e) {
+                if (store.isRequired()) {
+                    throw e;
+                }
+                log.error("[pipeline] optional report store '{}' failed: {}", store.storeName(), e.getMessage(), e);
+                failures.add(store.storeName() + " — " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        }
+        return failures;
+    }
+
     /** Returns a copy of the report with an extra section appended (no-op for blank text). */
     private Report appendSection(Report report, String section) {
         if (section == null || section.isBlank()) {
@@ -379,12 +403,12 @@ public class BatchPipeline {
     }
 
     private NotificationMessage successMessage(Report report, ScreeningResult screened, Instant start,
-                                               DispatchResult dispatch, ReportDispatchResult reportDispatch) {
+                                               List<String> storeFailures, DispatchResult dispatch, ReportDispatchResult reportDispatch) {
         Path reportFile = Path.of(properties.getReportDir())
                 .resolve(report.getReportDate().format(DATE) + report.getFormat().fileExtension());
         String title = "📊 리포트 · " + AlertForm.SOURCE + " · " + report.getReportDate().format(DATE) + " 아침 리포트";
         String body = "종목 " + stockCountNotice(screened) + ", 소요 " + elapsed(start)
-                + dispatchNotice(dispatch) + reportDispatchNotice(reportDispatch)
+                + storeNotice(storeFailures) + dispatchNotice(dispatch) + reportDispatchNotice(reportDispatch)
                 + "\n\n" + report.getContent();
         return NotificationMessage.builder()
                 .severity(NotificationMessage.Severity.SUCCESS)
@@ -402,6 +426,10 @@ public class BatchPipeline {
             return shown + "건";
         }
         return "전체 " + screened.totalEvaluated() + "건 중 " + shown + "건";
+    }
+
+    private String storeNotice(List<String> storeFailures) {
+        return storeFailures.isEmpty() ? "" : "\n\n⚠️ 리포트 저장 실패: " + String.join("; ", storeFailures);
     }
 
     /**
@@ -453,8 +481,12 @@ public class BatchPipeline {
         return "no price source returned data; check that one is enabled (NAVER_ENABLED / KRX_ALL_ENABLED).";
     }
 
-    private void notifyPartialFailure(boolean degraded, CollectionResult collected, DispatchResult dispatch) {
+    private void notifyPartialFailure(boolean degraded, CollectionResult collected,
+                                      List<String> storeFailures, DispatchResult dispatch) {
         try {
+            if (!storeFailures.isEmpty()) {
+                notificationService.notifyOps("리포트 일부 실패: 리포트 저장 실패 — " + String.join("; ", storeFailures));
+            }
             if (degraded) {
                 notificationService.notifyOps("리포트 일부 실패: 필수 데이터 소스 실패(degraded) — "
                         + String.join(", ", collected.failedRequiredSources()));
@@ -462,6 +494,20 @@ public class BatchPipeline {
                 notificationService.notifyOps("리포트 일부 실패: 플랜 전송 실패 (" + dispatch.attempts()
                         + "회 시도) — " + dispatch.reason());
             }
+        } catch (Exception e) {
+            log.error("[pipeline] failed to send ops line: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    /** Past the listed years a holiday looks like a trading day again and duplicates a session. */
+    private void notifyCalendarRunningOut(LocalDate runDate) {
+        if (KrxCalendar.covers(runDate.plusDays(CALENDAR_NOTICE_DAYS))) {
+            return;
+        }
+        log.warn("[pipeline] KRX holiday list ends with {}", KrxCalendar.lastCoveredYear());
+        try {
+            notificationService.notifyOps("휴장일 목록이 " + KrxCalendar.lastCoveredYear()
+                    + "년까지만 있습니다. KrxCalendar 에 다음 해 휴장일을 추가하세요.");
         } catch (Exception e) {
             log.error("[pipeline] failed to send ops line: {}", e.getClass().getSimpleName());
         }

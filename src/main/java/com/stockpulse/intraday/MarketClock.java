@@ -1,10 +1,10 @@
 package com.stockpulse.intraday;
 
+import com.stockpulse.calendar.KrxCalendar;
 import com.stockpulse.config.IntradayProperties;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
-import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -14,9 +14,8 @@ import java.time.ZoneId;
  * Korean market session/clock helper (Asia/Seoul, fixed). Decides trading-day, in-session,
  * cleanup, and shutdown moments from the injected {@link Clock} and configured session times.
  *
- * <p>M1 trading-day check is weekend-only. Public-holiday handling (KIS holiday API) is deferred
- * (debt: launchd fires on holidays too, so the engine would boot and idle — noisy but not
- * dangerous). Time is never read via {@code now()} directly — always through the injected clock.
+ * <p>Trading days come from {@link KrxCalendar} (weekends and holidays). Time is never read
+ * via {@code now()} directly — always through the injected clock.
  */
 @Component
 public class MarketClock {
@@ -35,20 +34,20 @@ public class MarketClock {
         return LocalDate.now(clock.withZone(KST));
     }
 
-    /** Weekday check (M1). TODO: incorporate the KRW market holiday calendar. */
     public boolean isTradingDay(LocalDate date) {
-        DayOfWeek d = date.getDayOfWeek();
-        return d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY;
+        return KrxCalendar.isTradingDay(date);
     }
 
     /** True while the market is open on a trading day: [open, close] in KST. */
     public boolean isWithinSession(Instant instant) {
-        if (!isTradingDay(dateAt(instant))) {
+        LocalDate date = dateAt(instant);
+        if (!isTradingDay(date)) {
             return false;
         }
         LocalTime t = timeAt(instant);
         IntradayProperties.Session s = properties.getSession();
-        return !t.isBefore(s.getOpen()) && !t.isAfter(s.getClose());
+        LocalTime open = KrxCalendar.regularSessionOpen(date, s.getOpen());
+        return !t.isBefore(open) && !t.isAfter(s.getClose());
     }
 
     /** True at/after the unfilled-order cleanup time on a trading day. */
